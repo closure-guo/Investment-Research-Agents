@@ -225,6 +225,34 @@ def test_ingest_direction_matches_shared_mapping(monkeypatch, action, expected):
     assert captured["direction"] == expected
 
 
+def test_ingest_sell_exit_persists_neutral_direction(tmp_path, monkeypatch):
+    """update-exit-avoidance-semantics（#606 影响 3）：sell_type=exit 观点落库 direction=neutral。
+
+    Previously：sell 一律 short——exit 叙事的反弹减仓带在 entry 上方（价格上涨获益），
+    与做空（价格下跌获益）方向相反，horizon 做空结算对 exit 系统性反向（深南电路实证：
+    反弹减仓最优执行被记 short −13.6%）。exit→neutral 走回避判定（离场后标的跑输 =
+    离场正确），short 与未申报分型维持 short（回测腿/历史形态语义不变，§1.9 不追溯）。
+    """
+    db = tmp_path / "exit.db"
+    monkeypatch.setenv("SESSIONS_DB_PATH", str(db))
+    init_track_record_tables(db)
+    accumulated = {
+        "fund_manager_decision": "approve",
+        "final_trade_decision": {
+            "action": "sell",
+            "sell_type": "exit",
+            "confidence": 0.7,
+            "exit_schedule": "分两批：现价减半、跌破600清仓",
+        },
+        "stock_quote": {"price": 100.0},
+    }
+    persist_prediction_from_accumulated(accumulated, "sess-exit-dir", "600519", "贵州茅台")
+    conn = sqlite3.connect(db)
+    row = conn.execute("SELECT direction, status FROM predictions").fetchone()
+    conn.close()
+    assert row == ("neutral", "open")
+
+
 def test_ingest_rejects_quote_deviating_beyond_threshold(tmp_path, monkeypatch, caplog):
     """incident 032 根因 B：quote 与 kline 收盘偏离 >30% → 降级 kline 收盘 + WARN。
 
