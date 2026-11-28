@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from finance_agent.memory import append_memory_block
 from finance_agent.models import TradeDecision
-from finance_agent.nodes._llm_utils import call_llm_for_json, focus_hint, holdings_context_line
+from finance_agent.nodes._llm_utils import (
+    call_llm_for_json,
+    focus_hint,
+    holdings_context_line,
+    kline_staleness_line,
+)
 from finance_agent.nodes.validate import apply_payout_self_check as _apply_payout_self_check
 from finance_agent.prompts.loader import load_prompt_with_meta
 
@@ -56,6 +61,12 @@ def _build_trader_context(state: dict) -> str:
 
     # 受众持仓上下文（add-holdings-context）：三态均注入，决定看空按 exit 还是 watch 表达
     sections.append(holdings_context_line(state))
+
+    # K 线软陈旧披露（add-kline-staleness-disclosure，#623）：缺席零注入——
+    # 在场时写明数据截止与口径纪律，防把末根收盘当最新现价（688297 实证）
+    staleness_line = kline_staleness_line(state)
+    if staleness_line:
+        sections.append(staleness_line)
 
     # 分析师报告
     reports = state.get("analyst_reports") or {}

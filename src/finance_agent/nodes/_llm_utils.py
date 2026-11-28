@@ -422,6 +422,24 @@ def holdings_context_line(state: dict) -> str:
     )
 
 
+def kline_staleness_line(state: dict) -> str:
+    """K 线软陈旧披露行（add-kline-staleness-disclosure，issue #623）。
+
+    ``kline_as_of`` 由 fetch 节点在软陈旧（收盘后缺最新交易日 bar、回退源静默
+    缺失）时注记；此前零消费方——软陈旧会话整段分析锚在昨收，且技术面语义头把
+    昨收标成「最新交易日」（2026-11-24 688297 实证）。缺席（ok/硬陈旧降级/日历
+    不可得）返回空串，零注入零行为变化。
+    """
+    as_of = state.get("kline_as_of")
+    if not isinstance(as_of, str) or not as_of.strip():
+        return ""
+    return (
+        f"行情陈旧警示: K 线末根为 {as_of}（软陈旧——缺最新交易日 bar，回退源静默缺失）。"
+        f"本上下文所有「最新收盘/现价/最新交易日」均指 {as_of}；"
+        f"价位与趋势结论 MUST 按数据截止 {as_of} 披露，MUST NOT 把末根收盘当作最新现价。"
+    )
+
+
 # ── migrate-off-legacy-llm-shim Task 2：直连 gateway.complete_stream ──
 #
 # call_llm_streaming 不再经 legacy.call_llm_stream 薄壳，直接消费
