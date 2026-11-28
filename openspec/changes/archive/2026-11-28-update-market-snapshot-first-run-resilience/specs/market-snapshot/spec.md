@@ -34,7 +34,7 @@
 - **AND** 「代码」SHALL 为去 sh/sz/bj 前缀的 6 位数字，「成交量」SHALL 为新浪原值 ÷100，「最新价」为 0.0 的行 SHALL 映射为 NaN
 - **AND** `sources_seen["market_spot"]` SHALL 含 `sina`
 
-#### Scenario: 两源皆失败返回 None 并留痕失败明细
+#### Scenario: 两源皆失败返回 None
 
 - **GIVEN** 东财与新浪均拉取失败/返回空表/缺「代码」列
 - **WHEN** 调用 `fetch_market_spot`

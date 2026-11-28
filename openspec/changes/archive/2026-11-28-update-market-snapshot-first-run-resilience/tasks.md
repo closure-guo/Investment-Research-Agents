@@ -6,4 +6,4 @@
 - [x] 真失败时异常消息含源级失败明细（源名/失败形态/尝试次数）：`_call_ak` 可选 failure_sink + `fetch_market_spot` 留痕 `last_spot_failure`，流入 `job_runs.error` 与快照 `meta.last_error`
 - [ ] stock-screening 主规范「晚于行情快照任务 15:30」括注同步 15:31（随 archive sync）
 - [x] 回归：tests/data 快照面 pytest 全绿 + ruff / mypy 基线不新增
-- [ ] 部署后生产观察：连续 ≥3 交易日排程首跑零 failed（挂账，回填本单后归档）
+- [x] 部署后生产观察：连续 ≥3 交易日排程首跑零 failed（挂账，回填本单后归档）——**已满足（2026-11-28 回填）**：11-24/25/26/27 连续 4 个交易日（超出 ≥3 门槛），run 897/928/959/990 全部 status=ok、spot_retry=false、零 failed 零重试命中（/api/v1/ops/jobs 历史）
