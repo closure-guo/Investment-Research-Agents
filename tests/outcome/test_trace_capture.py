@@ -15,7 +15,7 @@ class TestTraceCapture:
                 "action": "buy",
                 "confidence": 0.8,
                 "reasoning": "x",
-                "entry_price": None,
+                "entry_price": 100.0,
                 "stop_loss": 90.0,
                 "target_price": 120.0,
                 "position_size": None,

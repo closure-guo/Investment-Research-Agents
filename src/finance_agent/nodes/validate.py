@@ -145,19 +145,36 @@ def final_price_missing(decision: object) -> list[str]:
     update-sell-action-typing（#188）：sell_type=exit（持有者减仓）豁免三价位
     必填（无新建仓参数），改为 exit_schedule（减仓节奏）必填；short 与未申报
     （None）维持现行价位要求（未申报由 risk_judge 打回申报，仍缺默认 exit——
-    add-holdings-context 可执行默认，原为 short）。"""
-    action = str(getattr(decision, "action", "") or "")
-    if action not in ("buy", "sell"):
-        return []
-    if action == "sell" and str(getattr(decision, "sell_type", "") or "") == "exit":
-        schedule = getattr(decision, "exit_schedule", None)
-        return [] if isinstance(schedule, str) and schedule.strip() else ["exit_schedule"]
+    add-holdings-context 可执行默认，原为 short）。
+    add-fm-price-trio-hard-gate：接受 pydantic 对象与 dict 双形态（state 通道
+    携带序列化 dict——FM 硬闸从 state 读终稿，dict 形态此前会静默返回 []），
+    risk_judge 终稿检查与 FM approve 硬闸共用同一单一来源。"""
+    if isinstance(decision, dict):
+        action = str(decision.get("action") or "")
+        if action not in ("buy", "sell"):
+            return []
+        if action == "sell" and str(decision.get("sell_type") or "") == "exit":
+            schedule = decision.get("exit_schedule")
+            return [] if isinstance(schedule, str) and schedule.strip() else ["exit_schedule"]
+        values: tuple[object, ...] = (
+            decision.get("entry_price"),
+            decision.get("stop_loss"),
+            decision.get("target_price"),
+        )
+    else:
+        action = str(getattr(decision, "action", "") or "")
+        if action not in ("buy", "sell"):
+            return []
+        if action == "sell" and str(getattr(decision, "sell_type", "") or "") == "exit":
+            schedule = getattr(decision, "exit_schedule", None)
+            return [] if isinstance(schedule, str) and schedule.strip() else ["exit_schedule"]
+        values = (
+            getattr(decision, "entry_price", None),
+            getattr(decision, "stop_loss", None),
+            getattr(decision, "target_price", None),
+        )
     missing: list[str] = []
-    for label, value in (
-        ("entry_price", getattr(decision, "entry_price", None)),
-        ("stop_loss", getattr(decision, "stop_loss", None)),
-        ("target_price", getattr(decision, "target_price", None)),
-    ):
+    for label, value in zip(("entry_price", "stop_loss", "target_price"), values, strict=True):
         if _is_missing_price(value):
             missing.append(label)
     return missing
