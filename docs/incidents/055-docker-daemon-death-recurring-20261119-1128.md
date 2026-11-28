@@ -42,3 +42,22 @@
 - 047（WSL ENOMEM，不同根因）、053（9p SQLite，容器级）；
 - 运维记忆：docker-outage-recovery-20261119 / 20261125 / 20261127；
 - 交易日批窗口红线（AGENTS.md）：重启前后端前查 running 会话与作业。
+
+## 修订记录
+
+### 2026-11-29：宿主级看门狗已实施（owner 授权「你自己决策」）
+
+- **实现**：`scripts/stack_watchdog.py`（纯 stdlib 决策 + I/O，真值表钉死于
+  `tests/test_stack_watchdog.py`，CI ubuntu 可跑）+ 无窗口执行壳
+  `scripts/FinanceAgentStackWatchdog.cs` + 注册脚本
+  `scripts/register-stack-watchdog-task.ps1`（每 5 分钟 + 登录触发，幂等可卸载）。
+- **决策状态机**：探活 `/api/health` → 连续 ≥2 次失败确认 → 引擎不在拉 Docker
+  Desktop；引擎在 → `compose up -d` →（冷却 8 分钟后仍失败）`restart backend`
+  → 交替重试有界。所有动作 8 分钟冷却。
+- **红线对齐**：只探 HTTP 与 docker CLI（MUST NOT 直接读 SQLite，WAL 红线）；
+  只在 API 不可达时动作（不存在「杀掉运行中分析」路径）；维护静默开关
+  `tmp/stack_watchdog.maintenance`（存在即零动作并清零计数）；`--dry-run` 演练模式。
+- **通知**：v1 仅状态文件 `data/stack_watchdog/probe.json` + 日志（仓库无 webhook
+  基建）；接入通知渠道另立项。
+- **当日实录**：注册当天夜间即发生第 5 次引擎退出，由看门狗实弹完成首次自愈
+  （见本文末尾验证记录）。

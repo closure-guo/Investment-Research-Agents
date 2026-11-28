@@ -1,0 +1,104 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+  注册/卸载宿主级栈看门狗（incident 055 拍板实施，2026-11-29）。
+.DESCRIPTION
+  用户登录时 + 每 5 分钟经无窗口 helper 调起 scripts/stack_watchdog.py：
+  探活 /api/health，连续失败按「引擎不在→拉 Docker Desktop；引擎在→compose up -d
+  →（冷却后仍失败）restart backend」分级自愈。幂等：重复执行更新同名任务；
+  -Unregister 卸载。维护静默：创建 <repo>/tmp/stack_watchdog.maintenance 即停动作。
+  动作使用无窗口 helper（GUI 子系统 + CreateNoWindow）——不要改回
+  `powershell.exe -WindowStyle Hidden`（Windows 11 默认终端下会弹出可见控制台，
+  FinanceAgentLauncher.cs 同款教训）。
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts/register-stack-watchdog-task.ps1
+  powershell -ExecutionPolicy Bypass -File scripts/register-stack-watchdog-task.ps1 -Unregister
+#>
+param(
+  [switch]$Unregister,
+  [string]$TaskName = 'investment-research-agents-stack-watchdog',
+  [int]$IntervalMinutes = 5
+)
+
+$ErrorActionPreference = 'Stop'
+
+if ($Unregister) {
+  if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    Write-Output "unregistered: $TaskName"
+  } else {
+    Write-Output "not found: $TaskName"
+  }
+  exit 0
+}
+
+# Python 解析：优先仓库 venv（与生产依赖同源），退回 PATH 上的 python
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$venvPython = Join-Path $repoRoot '.venv\Scripts\python.exe'
+if (Test-Path $venvPython) {
+  $pythonExe = $venvPython
+} else {
+  $cmd = Get-Command python -ErrorAction SilentlyContinue
+  if (-not $cmd) { throw 'python not found（仓库 .venv 与 PATH 均未命中）' }
+  $pythonExe = $cmd.Source
+}
+Write-Output "python: $pythonExe"
+
+$watchdogScript = Join-Path $PSScriptRoot 'stack_watchdog.py'
+if (-not (Test-Path $watchdogScript)) { throw "watchdog script not found: $watchdogScript" }
+$taskLog = Join-Path $repoRoot 'data\stack_watchdog\watchdog-task.log'
+
+# 无窗口 helper：GUI 子系统进程，CreateNoWindow 调 python，不产生可见控制台
+$helperDir = Join-Path $env:LOCALAPPDATA 'FinanceAgent\launcher'
+$helperSource = Join-Path $PSScriptRoot 'FinanceAgentStackWatchdog.cs'
+$helperExe = Join-Path $helperDir 'FinanceAgentStackWatchdog.exe'
+
+function Initialize-HelperExe {
+  if (-not (Test-Path $helperSource)) { throw "helper source not found: $helperSource" }
+  $needsBuild = (-not (Test-Path $helperExe)) -or
+    ((Get-Item $helperExe).LastWriteTimeUtc -lt (Get-Item $helperSource).LastWriteTimeUtc)
+  if (-not $needsBuild) { return }
+
+  $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+  if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
+
+  New-Item -ItemType Directory -Force -Path $helperDir | Out-Null
+  $tmpExe = Join-Path $helperDir 'FinanceAgentStackWatchdog.tmp.exe'
+  Remove-Item $tmpExe -ErrorAction SilentlyContinue
+  & $csc /nologo /codepage:65001 /target:winexe "/out:$tmpExe" "$helperSource" | Out-Null
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpExe)) {
+    throw "helper build failed (csc exit $LASTEXITCODE)"
+  }
+
+  for ($i = 0; $i -lt 20; $i++) {
+    try {
+      Move-Item -Force $tmpExe $helperExe
+      Write-Output "built: $helperExe"
+      return
+    } catch {
+      Start-Sleep -Milliseconds 250
+    }
+  }
+  throw "cannot replace $helperExe (still in use?)"
+}
+
+Initialize-HelperExe
+
+$action = New-ScheduledTaskAction -Execute $helperExe `
+  -Argument "`"$pythonExe`" `"$watchdogScript`" `"$taskLog`""
+
+$triggerLogon = New-ScheduledTaskTrigger -AtLogOn
+$triggerEvery = New-ScheduledTaskTrigger -Once -At (Get-Date) `
+  -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) `
+  -RepetitionDuration (New-TimeSpan -Days 3650)
+
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew `
+  -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+  -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+
+Register-ScheduledTask -TaskName $TaskName -Action $action `
+  -Trigger @($triggerLogon, $triggerEvery) -Settings $settings `
+  -Description '栈看门狗（incident 055）：每 5 分钟探活 /api/health，连续失败按引擎/compose/restart 分级自愈' -Force | Out-Null
+
+$info = Get-ScheduledTask -TaskName $TaskName
+Write-Output "registered: $($info.TaskName) state=$($info.State)"
