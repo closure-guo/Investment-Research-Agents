@@ -31,7 +31,7 @@ action 为 buy 时两字段承载**条件入场形态**（update-conditional-ent
 - **THEN** 可解析数值字符串 SHALL 归一为数值；`null`/负数/NaN/不可解析值 SHALL 归一为 `None`
 - **AND** 校验 MUST NOT 因噪声形态抛 ValidationError 中断管线
 
-#### Scenario: buy/sell 决策不受触发位强制约束
+#### Scenario: buy/sell 决策不受触发位约束
 
 - **WHEN** 终稿决策为 buy 或 sell 且未申报 `trigger_high`/`trigger_low`
 - **THEN** 终稿完整性检查 SHALL NOT 因此打回（价位承诺由 entry/stop/target 承载，语义不变）
