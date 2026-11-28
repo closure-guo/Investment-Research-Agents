@@ -112,6 +112,7 @@
 - [047](047-wsl-memory-exhaustion-container-enomem-20261021.md) WSL VM 12GB 上限 + swap 耗尽（rdagent 常驻进程为主）→ 前端 Vite watcher 与后端 import 随机 `ENOMEM`；宿主空闲 19GB 但 VM 无余量；重启生产容器前必须看 `free -m`/`SwapFree`，Swap 满时先重启 Docker Desktop，禁用 `wsl --shutdown`（会杀 rdagent）
 - [048](048-prompt-drift-unmerged-branch-20261022.md) 生产 Langfuse trader prompt 来自未合并分支 `add-holdings-context`（落后 main 104 提交），与 main 代码契约错位 9 天：prompt 要求 `受众持仓` 上下文与 exit 默认，main 代码一律不提供/默认 short；评估门禁才暴露，部署脚本从工作树发布且无分支守卫
 - [053](053-sqlite-wal-attach-failure-9p-kills-pool-analyses-20261028.md) `data/` 是 9p/drvfs bind mount（`msize=65536`），SQLite WAL 需要 `-shm` 共享内存 → 并发连接创建时全线 `unable to open database file` / `disk I/O error`：136 秒窗口打掉 10 个池分析（0 报告）与 microcap/研报触发/因子工具。**重要教训**：四个存储模块每个连接都跑 `PRAGMA journal_mode=WAL`、`read_universe` 读路径跑 DDL、面板逐日 3 连接不缓存（500 日 = 1,500 次 open）；`session_store` 重试只覆盖 ~3.1s，远小于实测停摆；且 #502 修了但没部署，详情接口仍在请求内建 500 日面板。DB 必须迁 named volume（043/044/046 同族挂账）
+- [055](055-docker-daemon-death-recurring-20261119-1128.md) Docker Desktop 引擎宿主级退出（10 天 4 次：11-19 整夜 / 11-25 全天 / 11-27 三宕 / 11-28 ~5min）→ 栈内自愈全部失效、全栈失联直至人工拉起；与 047（WSL ENOMEM）不同根因。恢复 playbook 已固化（拉 Docker Desktop → compose up -d → 三查）；**检测缺口=无常驻外部探活**，宿主级看门狗提案待拍板
 
 ### 测试体系与开发流程
 
