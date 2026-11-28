@@ -22,6 +22,7 @@ from finance_agent.nodes._llm_utils import (
     focus_hint,
     holdings_context_line,
     holdings_holds,
+    kline_staleness_line,
 )
 from finance_agent.nodes.validate import apply_payout_self_check as _apply_payout_self_check
 from finance_agent.nodes.validate import final_price_missing, inaction_rationale_missing
@@ -927,6 +928,12 @@ def _build_risk_context(state: dict) -> str:
     # 注意本函数由激进/保守/中性三个风险辩论者与 risk_judge 共用——该行会同时进入
     # 三方辩论 context，排查 context 内容时不要只盯着 risk_judge
     sections.append(holdings_context_line(state))
+
+    # K 线软陈旧披露（add-kline-staleness-disclosure，#623）：三方辩论与裁决共用，
+    # 缺席零注入；在场时价位口径按数据截止末根日披露
+    staleness_line = kline_staleness_line(state)
+    if staleness_line:
+        sections.append(staleness_line)
 
     # Trader 方案
     plan = state.get("trader_plan") or {}

@@ -24,6 +24,7 @@ from finance_agent.models import AnalystReport
 from finance_agent.nodes._llm_utils import (
     call_llm_streaming_with_fallback,
     focus_hint,
+    kline_staleness_line,
     parse_json_response,
 )
 from finance_agent.prompts.loader import load_prompt_with_meta
@@ -486,6 +487,12 @@ def _build_technical_context(state: dict) -> str:
     if hint:
         sections.append(hint)
 
+    # K 线软陈旧披露（add-kline-staleness-disclosure，#623）：技术序列是软陈旧
+    # 误锚的重灾区（indicators period 停在昨日），缺席零注入
+    staleness_line = kline_staleness_line(state)
+    if staleness_line:
+        sections.append(staleness_line)
+
     indicators = state.get("technical_indicators") or {}
     if indicators:
         # analyst-context-budget（裁剪）+ fix-citation-contract-diseases（负索引）：
@@ -503,9 +510,14 @@ def _build_technical_context(state: dict) -> str:
             )
         except (KeyError, IndexError, TypeError):
             latest_date = ""
-        latest_label = (
-            f"index -1 = 最新交易日({latest_date})" if latest_date else "index -1 = 最新一期"
-        )
+        # 软陈旧时末根不是「最新交易日」（add-kline-staleness-disclosure，#623）：
+        # 688297 实证决策把昨收当现价——语义头 MUST NOT 在数据缺最新交易日时谎报
+        if latest_date and state.get("kline_as_of"):
+            latest_label = f"index -1 = 行情末根({latest_date}，软陈旧)"
+        elif latest_date:
+            latest_label = f"index -1 = 最新交易日({latest_date})"
+        else:
+            latest_label = "index -1 = 最新一期"
         header = _series_semantic_header("时间正序(旧→新)", latest_label, n_shown)
         # 数组方向声明（incident 022 第四类疾病）：序列为时间正序（旧→新），
         # 列表末尾为最新一期——LLM 按此读取 -1 语义，防止把展示首元素当最新。
