@@ -7,10 +7,12 @@ neutral 不走 superseded。
 
 import datetime
 import logging
+import sqlite3
 
 import pandas as pd
 import pytest
 
+from finance_agent.outcome.track_record.ingest import persist_prediction_from_accumulated
 from finance_agent.outcome.track_record.job import settle_open_predictions
 from finance_agent.outcome.track_record.model import (
     init_track_record_tables,
@@ -218,6 +220,45 @@ def test_neutral_prediction_writes_avoidance_status(tmp_path):
     assert row["settle_entry_price"] == 11.0  # 派生入场价落库
     assert row["resolved_at"] == "2026-09-21"  # 真实结算日
     assert langfuse.calls == []  # neutral 不上报 decision_* Score
+
+
+def test_sell_exit_ingest_to_avoidance_full_chain(tmp_path, monkeypatch):
+    """update-exit-avoidance-semantics 全链：sell+exit 经 ingest 落 neutral → 回避判定。
+
+    #606 影响 3 根除回归：exit 观点落 direction=neutral 后与 watch/hold 共用回避
+    判定链——avoidance_status 承结果、status 落终态 avoidance，MUST NOT 按 short
+    符号结算（深南电路实证：反弹减仓最优执行被记 short −13.6%）。
+    """
+    db = _db(tmp_path)
+    monkeypatch.setenv("SESSIONS_DB_PATH", str(db))
+    persist_prediction_from_accumulated(
+        {
+            "fund_manager_decision": "approve",
+            "final_trade_decision": {"action": "sell", "sell_type": "exit", "confidence": 0.7},
+        },
+        "sess-exit-chain",
+        "600519",
+        "贵州茅台",
+    )
+    row = list_predictions(db_path=db)[0]
+    assert row["direction"] == "neutral"  # 落库即回避语义（此前 sell 一律 short）
+    # ingest 用真实时钟写 created_at：回填归属日使判定到点（盘中 → 归属 09-01 收盘；
+    # 15:00 及以后会被 derive_entry 判为收盘后、入场推到次一交易日）
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE predictions SET created_at='2026-09-01T10:00:00'")
+    conn.commit()
+    conn.close()
+    # 入场 09-01 收盘 100 → 20 个交易日后 09-21 收盘 89（−11%）；基准持平 → 超额 = raw
+    client = _StubClient(
+        {"600519": _kline([100.0] + [99.0] * 19 + [89.0], start="2026-09-01")},
+        benchmark=_kline([4000.0] * 21, start="2026-09-01"),
+    )
+    result = settle_open_predictions(client=client, db_path=db)
+    assert result["errors"] == 0
+    row = list_predictions(db_path=db)[0]
+    assert row["avoidance_status"] == "avoidance_win"  # 跑输 → 离场正确
+    assert row["status"] == "avoidance"  # 终态
+    assert row["status"] not in ("resolved_win", "resolved_loss")  # MUST NOT 按 short 结算
 
 
 def test_settled_rows_leave_open_pool_on_rerun(tmp_path):
