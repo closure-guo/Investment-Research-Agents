@@ -61,3 +61,41 @@
   基建）；接入通知渠道另立项。
 - **当日实录**：注册当天夜间即发生第 5 次引擎退出，由看门狗实弹完成首次自愈
   （见本文末尾验证记录）。
+
+### 2026-11-29（续）：看门狗实弹验证——第 5 次宕机全程自愈，另挖出两个新根因
+
+owner 授权自决（「你自己决策」）→ 宿主级看门狗当日立项当日上线（PR #642/#645/#646），
+注册当晚即遇**第 5 次引擎退出**，全程实弹：
+
+**自愈时间线（节拍 5 分钟，Start-ScheduledTask 手动触发仅用于加速验证）**
+
+| 时刻 | 节拍 | 动作 |
+|---|---|---|
+| 夜间 | — | 第 5 次引擎退出（发现时全栈灭、DD 进程不在） |
+| 08:17:59 | tick1 | failures=1 → none（失败确认） |
+| 08:18:38 | tick2 | failures=2 → **start_engine** → DD 进程被拉起 |
+| 08:18~08:31 | — | **根因 A：DD 卡启动**——前端进程在、com.docker.backend 不起，卡 ~13 分钟 |
+| 08:46:40 | tick | 失败数达阈值 → **restart_docker_desktop**（taskkill 全部 DD + os.startfile 重拉，PR #646）→ 引擎 ~15s 就绪 |
+| 08:5x~09:1x | tick | 引擎在 → **compose_up** → backend healthy + frontend started |
+| 09:21:47 | tick | **api_ok=True failures=0 action=none status=200 —— 闭环** |
+
+**根因 A（DD 卡启动）**：DD 前端进程在但 backend 起不来（host 日志无新 backend 行），
+Popen 分离启动有概率触发；os.startfile（ShellExecute open）路径人工恢复成功 →
+启动方式换 startfile + force-kill 升级梯队（PR #646）。
+
+**根因 B（受限 token，#564 家族新证词）**：注册初版选了仓内 venv python → 其
+docker CLI 子进程连 npipe **permission denied** → probe_engine 恒 False（引擎明明
+在）→ 状态机永远走不到 compose_up。同参数仓库外 python rc=0 判别；修复=注册 python
+门禁（候选逐个跑 docker 探针，venv 排最后；PR #646 同批）。
+
+**运维事实（新）**：
+
+- 引擎恢复后 infra 容器随 restart 策略自动回来，**backend/frontend 不会**
+  （Exited 137/0 挂着）→ `compose up -d` 是必要自愈动作；
+- 计划任务 NextRun 会卡在过去不触发（本轮 08:18→08:36 漏 3 拍）→ 重注册
+  （-Force 重置 Once 触发器）即恢复；`StartWhenAvailable` 未加，后续可加；
+- 主检出被并行会话切分支时，看门狗用 LOCALAPPDATA 拷贝 + 显式 --repo-root
+  不受影响（PR #645）。
+
+**遗留**：通知渠道仍缺（v1 仅 probe.json + 日志）；backend/frontend 容器 restart
+策略是否应改为与 infra 一致（引擎恢复即自启）待评估——能省掉 compose_up 一拍。
