@@ -12,6 +12,9 @@ services:
     build:
       context: ./frontend
       network: host
+    # 引擎恢复后自启（incident 055 实录：backend/frontend 曾 Exited 137/0 挂着，
+    # 仅 infra 随 restart 策略自回）；unless-stopped 仍尊重显式 stop
+    restart: unless-stopped
     ports:
       - "5173:80"
     environment:
@@ -31,6 +34,8 @@ services:
       # 构建期版本注入（run-info.git_commit）；未设置时为空，不影响构建
       args:
         GIT_COMMIT: ${GIT_COMMIT:-}
+    # 同 frontend：引擎恢复后自启（incident 055）
+    restart: unless-stopped
     ports:
       - "8000:8000"
     env_file: .env

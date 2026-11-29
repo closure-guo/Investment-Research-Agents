@@ -55,6 +55,8 @@ CONFIRM_FAILURES = int(os.getenv("STACK_WATCHDOG_CONFIRM_FAILURES", "2"))
 ACTION_COOLDOWN_S = int(os.getenv("STACK_WATCHDOG_COOLDOWN_S", "480"))
 PROBE_TIMEOUT_S = int(os.getenv("STACK_WATCHDOG_PROBE_TIMEOUT_S", "10"))
 COMMAND_TIMEOUT_S = int(os.getenv("STACK_WATCHDOG_COMMAND_TIMEOUT_S", "180"))
+# 自愈告警 webhook（企业微信 text 格式；部署方用户级 env 注入，MUST NOT 入仓）
+WEBHOOK_URL = os.getenv("STACK_WATCHDOG_WEBHOOK_URL", "")
 
 ACTION_NONE = "none"
 ACTION_START_ENGINE = "start_engine"
@@ -240,6 +242,27 @@ def log(log_path: Path, message: str) -> None:
         pass
 
 
+def notify(log_path: Path, message: str) -> None:
+    """可选自愈告警：``STACK_WATCHDOG_WEBHOOK_URL`` 配置时 POST 企业微信 text 格式；
+    未配置静默跳过，任何失败只记日志（告警旁路 MUST NOT 影响自愈节拍）。
+    URL 由部署方经用户级环境变量注入（含密钥，MUST NOT 入仓——扫描器已覆盖
+    qyapi webhook 形态）。"""
+    if not WEBHOOK_URL:
+        return
+    try:
+        payload = json.dumps({"msgtype": "text", "text": {"content": message}}).encode("utf-8")
+        request = urllib.request.Request(  # noqa: S310 - 部署方配置的固定 webhook
+            WEBHOOK_URL,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(request, timeout=15)  # noqa: S310 - 部署方配置的固定 webhook
+        log(log_path, "NOTIFY ok")
+    except Exception as exc:  # noqa: BLE001 - 告警失败不得影响自愈
+        log(log_path, f"NOTIFY-FAIL {type(exc).__name__}: {exc}")
+
+
 def run(argv: list[str]) -> int:
     dry_run = "--dry-run" in argv
     repo_root = Path(
@@ -292,6 +315,7 @@ def run(argv: list[str]) -> int:
         last_action, last_action_epoch = action, now_epoch
         action_detail = ("ok" if ok else "fail") + (f" {action_detail}" if action_detail else "")
         log(log_path, f"ACTION {action}: {action_detail}")
+        notify(log_path, f"栈看门狗触发 {action}: {action_detail}")
     elif dry_run and action != ACTION_NONE:
         action_detail = "dry-run 未执行"
 
