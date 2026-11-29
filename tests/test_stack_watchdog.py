@@ -176,6 +176,17 @@ class TestScriptInvariants:
         text = SCRIPT.read_text(encoding="utf-8")
         assert "--dry-run" in text
 
+    def test_repo_root_overridable(self):
+        """仓库根经 --repo-root / env 显式定位——看门狗脚本拷到 LOCALAPPDATA 稳定
+        位置后不再能从 __file__ 推仓库根（主检出切分支也不漂移）。"""
+        text = SCRIPT.read_text(encoding="utf-8")
+        assert "--repo-root" in text
+        assert "STACK_WATCHDOG_REPO_ROOT" in text
+
+    def test_compose_runs_from_explicit_repo_root(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        assert "cwd=str(repo_root)" in text
+
 
 class TestRegisterScript:
     def test_register_script_invariants(self):
@@ -188,6 +199,14 @@ class TestRegisterScript:
         assert "New-ScheduledTaskAction -Execute $helperExe" in text
         assert "-Execute 'powershell.exe'" not in text, "Windows 11 默认终端会弹可见控制台"
         assert (REPO / "scripts" / "FinanceAgentStackWatchdog.cs").exists()
+
+    def test_register_copies_script_to_stable_location(self):
+        """脚本本体拷到 LOCALAPPDATA：看门狗不随主检出切分支/脏树漂移。"""
+        text = REGISTER.read_text(encoding="utf-8")
+        assert r"FinanceAgent\watchdog" in text
+        assert "Copy-Item -Force $sourceScript $stableScript" in text
+        assert "--repo-root" in text
+        assert "[string]$RepoRoot" in text
 
     def test_helper_is_windowless_runner(self):
         text = HELPER.read_text(encoding="utf-8")

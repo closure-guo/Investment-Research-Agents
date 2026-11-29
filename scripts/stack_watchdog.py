@@ -14,12 +14,17 @@
 - 只探 HTTP ``/api/health`` 与 docker CLI，MUST NOT 直接读任何 SQLite（WAL 红线）；
 - 只在 API 不可达时才动作——此时不存在「运行中的分析可被杀」，与手动重建红线
   （交易日批窗口禁重启）不冲突：批窗口内引擎/API 死亡即批已死，恢复优先；
-- 维护静默：``tmp/stack_watchdog.maintenance`` 存在 → 零动作并清零失败计数
+- 维护静默：``<repo>/tmp/stack_watchdog.maintenance`` 存在 → 零动作并清零失败计数
   （人工维护期不看门狗；移除后从零重新计数，不追溯恢复人工停掉的东西）；
 - ``--dry-run``：只探不动作（人工演练/上线前验证）。
 
-状态与日志：``data/stack_watchdog/probe.json``（原子写，供人查/后续面板消费）+
-``data/stack_watchdog/watchdog.log``（2MB 轮换，同 FinanceAgentLauncher 纪律）。
+仓库根定位：脚本本体在注册时拷到 LOCALAPPDATA 稳定位置（不随主检出切分支漂移，
+2026-11-29 主检出被并行会话切到 closeout/* 分支时暴露），仓库根经 ``--repo-root``
+显式传入（env ``STACK_WATCHDOG_REPO_ROOT`` 可覆盖默认＝脚本 parents[1]）。
+
+状态与日志：``<repo>/data/stack_watchdog/probe.json``（原子写，供人查/后续面板
+消费）+ ``<repo>/data/stack_watchdog/watchdog.log``（2MB 轮换，同
+FinanceAgentLauncher 纪律）。
 """
 
 from __future__ import annotations
@@ -33,16 +38,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
 API_URL = os.getenv("STACK_WATCHDOG_API_URL", "http://127.0.0.1:8000/api/health")
-STATE_PATH = Path(
-    os.getenv("STACK_WATCHDOG_STATE", str(REPO_ROOT / "data" / "stack_watchdog" / "probe.json"))
-)
-LOG_PATH = Path(
-    os.getenv("STACK_WATCHDOG_LOG", str(REPO_ROOT / "data" / "stack_watchdog" / "watchdog.log"))
-)
-MAINTENANCE_FLAG = REPO_ROOT / "tmp" / "stack_watchdog.maintenance"
 
 DOCKER_DESKTOP_EXE = os.getenv(
     "STACK_WATCHDOG_DOCKER_DESKTOP", r"C:\Program Files\Docker\Docker\Docker Desktop.exe"
@@ -143,11 +139,11 @@ def probe_engine() -> bool:
         return False
 
 
-def _run_compose(args: list[str]) -> tuple[bool, str]:
+def _run_compose(repo_root: Path, args: list[str]) -> tuple[bool, str]:
     try:
         completed = subprocess.run(  # noqa: S603 - 固定白名单参数，无用户输入
             [_docker_exe(), "compose", *args],
-            cwd=str(REPO_ROOT),
+            cwd=str(repo_root),
             capture_output=True,
             timeout=COMMAND_TIMEOUT_S,
             creationflags=_CREATE_NO_WINDOW,
@@ -158,7 +154,7 @@ def _run_compose(args: list[str]) -> tuple[bool, str]:
         return False, f"{type(exc).__name__}: {exc}"
 
 
-def execute(action: str) -> tuple[bool, str]:
+def execute(repo_root: Path, action: str) -> tuple[bool, str]:
     """执行自愈动作（调用方已过 decide 门控）；失败只返回明细，不抛出。"""
     if action == ACTION_START_ENGINE:
         if not Path(DOCKER_DESKTOP_EXE).exists():
@@ -173,15 +169,15 @@ def execute(action: str) -> tuple[bool, str]:
         except Exception as exc:  # noqa: BLE001
             return False, f"{type(exc).__name__}: {exc}"
     if action == ACTION_COMPOSE_UP:
-        return _run_compose(["up", "-d"])
+        return _run_compose(repo_root, ["up", "-d"])
     if action == ACTION_RESTART_BACKEND:
-        return _run_compose(["restart", "backend"])
+        return _run_compose(repo_root, ["restart", "backend"])
     return False, f"未知动作: {action}"
 
 
-def load_state() -> dict:
+def load_state(state_path: Path) -> dict:
     try:
-        raw = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             return raw
     except (OSError, ValueError):
@@ -189,22 +185,22 @@ def load_state() -> dict:
     return {}
 
 
-def write_state(state: dict) -> None:
+def write_state(state_path: Path, state: dict) -> None:
     try:
-        STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = STATE_PATH.with_suffix(".tmp")
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, STATE_PATH)
+        os.replace(tmp, state_path)
     except OSError:
         pass  # 状态写失败不得影响看护节拍（fail-safe）
 
 
-def log(message: str) -> None:
+def log(log_path: Path, message: str) -> None:
     try:
-        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        if LOG_PATH.exists() and LOG_PATH.stat().st_size > 2 * 1024 * 1024:
-            LOG_PATH.unlink()
-        LOG_PATH.open("a", encoding="utf-8").write(
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if log_path.exists() and log_path.stat().st_size > 2 * 1024 * 1024:
+            log_path.unlink()
+        log_path.open("a", encoding="utf-8").write(
             f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n"
         )
     except OSError:
@@ -213,11 +209,28 @@ def log(message: str) -> None:
 
 def run(argv: list[str]) -> int:
     dry_run = "--dry-run" in argv
+    repo_root = Path(
+        os.getenv(
+            "STACK_WATCHDOG_REPO_ROOT",
+            str(Path(__file__).resolve().parents[1]),
+        )
+    )
+    if "--repo-root" in argv:
+        repo_root = Path(argv[argv.index("--repo-root") + 1]).resolve()
+
+    maintenance_flag = repo_root / "tmp" / "stack_watchdog.maintenance"
+    state_path = Path(
+        os.getenv("STACK_WATCHDOG_STATE", str(repo_root / "data" / "stack_watchdog" / "probe.json"))
+    )
+    log_path = Path(
+        os.getenv("STACK_WATCHDOG_LOG", str(repo_root / "data" / "stack_watchdog" / "watchdog.log"))
+    )
+
     now_epoch = int(time.time())
-    maintenance = MAINTENANCE_FLAG.exists()
+    maintenance = maintenance_flag.exists()
 
     api_ok, api_detail = probe_api()
-    state = load_state()
+    state = load_state(state_path)
     previous_failures = int(state.get("consecutive_failures") or 0)
     last_action = state.get("last_action")
     last_action_epoch = int(state.get("last_action_epoch") or 0)
@@ -241,15 +254,16 @@ def run(argv: list[str]) -> int:
 
     action_detail = ""
     if action != ACTION_NONE and not dry_run and not maintenance:
-        ok, action_detail = execute(action)
+        ok, action_detail = execute(repo_root, action)
         # 动作已发起即记账（成败都冷却：失败重试等下一冷却窗，避免每节拍轰炸）
         last_action, last_action_epoch = action, now_epoch
         action_detail = ("ok" if ok else "fail") + (f" {action_detail}" if action_detail else "")
-        log(f"ACTION {action}: {action_detail}")
+        log(log_path, f"ACTION {action}: {action_detail}")
     elif dry_run and action != ACTION_NONE:
         action_detail = "dry-run 未执行"
 
     write_state(
+        state_path,
         {
             "probed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "probed_at_epoch": now_epoch,
@@ -262,11 +276,12 @@ def run(argv: list[str]) -> int:
             "last_action_epoch": last_action_epoch,
             "action": action,
             "dry_run": dry_run,
-        }
+        },
     )
     log(
+        log_path,
         f"api_ok={api_ok} engine_ok={engine_ok} maintenance={maintenance} "
-        f"failures={consecutive_failures} action={action} {api_detail} {action_detail}".rstrip()
+        f"failures={consecutive_failures} action={action} {api_detail} {action_detail}".rstrip(),
     )
     return 0
 
