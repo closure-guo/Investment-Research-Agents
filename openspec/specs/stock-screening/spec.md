@@ -176,7 +176,7 @@ TBD - created by archiving change add-screening-filters. Update Purpose after ar
 
 ### Requirement: 日批排程与手动补跑
 
-选股日批 SHALL 注册为统一日批任务（与判定 / 盯市 / 快照 / 结算链同一注册表），排程为工作日 15:40（Asia/Shanghai，晚于行情快照任务 15:30），并 SHALL 经统一通道提供运行历史（含 `source=scheduled/manual`）与手动补跑；快照未就绪时该批次 SHALL fail loud（批次标记 failed、不产出精选池），MUST NOT 以跳过或空池冒充成功。
+选股日批 SHALL 注册为统一日批任务（与判定 / 盯市 / 快照 / 结算链同一注册表），排程为工作日 15:40（Asia/Shanghai，晚于行情快照任务 15:31），并 SHALL 经统一通道提供运行历史（含 `source=scheduled/manual`）与手动补跑；快照未就绪时该批次 SHALL fail loud（批次标记 failed、不产出精选池），MUST NOT 以跳过或空池冒充成功。
 
 #### Scenario: 排程注册可见
 
