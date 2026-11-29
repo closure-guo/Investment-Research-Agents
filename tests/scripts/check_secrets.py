@@ -43,6 +43,9 @@ KEY_PATTERNS = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     # 智谱/bigmodel：<32hex>.<16+ alnum>（系统 env 持有该 key；judge 曾用 bigmodel）
     re.compile(r"\b[0-9a-f]{32}\.[A-Za-z0-9]{16,}\b"),
+    # 企业微信 webhook：URL 内嵌 key 即密钥（栈看门狗告警通道 STACK_WATCHDOG_WEBHOOK_URL
+    # 的唯一合法宿主是用户级 env/.env，MUST NOT 入仓——2026-11-29 新增通道时补扫）
+    re.compile(r"webhook/send\?key=[0-9a-f-]{20,}"),
 ]
 
 # 占位符白名单：文档/示例中明确标注的伪密钥，不是真实凭证

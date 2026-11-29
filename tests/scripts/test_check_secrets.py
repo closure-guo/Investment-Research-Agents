@@ -41,6 +41,13 @@ def test_existing_provider_formats_still_covered():
         assert _matches_any(sample), f"{name} 模式回归丢失"
 
 
+def test_wecom_webhook_url_format_is_covered():
+    """企业微信 webhook URL 内嵌 key 即密钥（栈看门狗告警通道，2026-11-29 新增）。"""
+    sample = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + "a1b2c3d4" * 5
+    assert _matches_any(sample), "wecom webhook 形态未被覆盖——URL 泄露将无人拦截"
+    assert not _matches_any("https://example.com/webhook/send?key=placeholder")
+
+
 def test_plain_text_not_flagged():
     """普通配置/文档文本不得误报（占位符、变量名、短 token）。"""
     for text in (
