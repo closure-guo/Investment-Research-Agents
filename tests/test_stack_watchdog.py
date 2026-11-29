@@ -144,7 +144,6 @@ class TestDecideTruthTable:
             == "compose_up"
         )
 
-
     def test_stuck_docker_desktop_escalates_to_force_restart(self, wd):
         """2026-11-29 实录：DD 进程在但 backend 起不来——start_engine 冷却过后
         引擎仍不就绪且失败数达阈值 → force-kill DD 再拉。"""
@@ -257,6 +256,17 @@ class TestRegisterScript:
         assert "-Execute 'powershell.exe'" not in text, "Windows 11 默认终端会弹可见控制台"
         assert (REPO / "scripts" / "FinanceAgentStackWatchdog.cs").exists()
 
+    def test_register_gates_python_on_docker_probe(self):
+        """#564 家族：仓内 venv python 的子进程继承受限 token → docker npipe
+        permission denied → 引擎探活恒 False。注册 MUST 用仓库外 python 并做
+        docker 探针门禁，宁可不注册也不注册一个探不到引擎的看门狗。"""
+        text = REGISTER.read_text(encoding="utf-8")
+        assert "#564" in text
+        assert "permission denied" in text
+        assert "docker 探针" in text
+        assert r"$candidates += (Join-Path $RepoRoot '.venv\Scripts\python.exe')" in text
+        assert venv_last_candidate(text)
+
     def test_register_copies_script_to_stable_location(self):
         """脚本本体拷到 LOCALAPPDATA：看门狗不随主检出切分支/脏树漂移。"""
         text = REGISTER.read_text(encoding="utf-8")
@@ -270,3 +280,11 @@ class TestRegisterScript:
         assert "CreateNoWindow = true" in text
         assert "ProcessWindowStyle.Hidden" in text
         assert "stack_watchdog.py" in text
+
+
+def venv_last_candidate(text: str) -> bool:
+    """venv 候选必须是最后一个（探针门禁兜底），不得优先于仓库外解释器。"""
+    path_pos = text.find("$candidates += $cmd.Source")
+    sys_pos = text.find("$py312")
+    venv_pos = text.find(r".venv\Scripts\python.exe")
+    return path_pos != -1 and sys_pos != -1 and venv_pos != -1 and path_pos < sys_pos < venv_pos
