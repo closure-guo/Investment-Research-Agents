@@ -545,6 +545,20 @@ def test_fund_manager_adoption_itemized_list():
     assert "MUST NOT" in md
 
 
+def test_risk_judge_negative_ev_veto_clause():
+    """update-veto-discipline-negative-ev（#625）：辩论内负期望 MUST 二选一
+    （联合修正闭合后维持 / 修正不可闭合降档 watch 且带数值出处）；赔率不足但
+    期望非负不构成否决（600938/920136 族不得被借本条否决）。"""
+    md = _load("risk_judge")
+    assert "辩论内负期望" in md
+    assert "期望非负" in md
+    assert "不构成否决" in md
+    # 输入纪律：MUST 取辩论中已申报的概率与价位，MUST NOT 自造
+    assert "MUST NOT 自造" in md
+    # 修正不可闭合 → inaction_reason 带数值出处
+    assert "inaction_reason" in md
+
+
 def test_risk_judge_veto_discipline_covers_all_actions():
     """二选一禁令覆盖 buy/sell（601066 案：缺口话术绕开申报输出 buy）。"""
     md = _load("risk_judge")
