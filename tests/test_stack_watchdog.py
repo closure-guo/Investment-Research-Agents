@@ -145,6 +145,57 @@ class TestDecideTruthTable:
         )
 
 
+    def test_stuck_docker_desktop_escalates_to_force_restart(self, wd):
+        """2026-11-29 实录：DD 进程在但 backend 起不来——start_engine 冷却过后
+        引擎仍不就绪且失败数达阈值 → force-kill DD 再拉。"""
+        assert (
+            _call(
+                wd,
+                engine_ok=False,
+                failures=6,
+                last_action="start_engine",
+                last_epoch=10_000 - 10_000,
+            )
+            == "restart_docker_desktop"
+        )
+
+    def test_stuck_docker_desktop_below_threshold_keeps_relaunching(self, wd):
+        assert (
+            _call(
+                wd,
+                engine_ok=False,
+                failures=5,
+                last_action="start_engine",
+                last_epoch=10_000 - 10_000,
+            )
+            == "start_engine"
+        )
+
+    def test_docker_desktop_restart_has_cooldown(self, wd):
+        assert (
+            _call(
+                wd,
+                engine_ok=False,
+                failures=7,
+                last_action="restart_docker_desktop",
+                last_epoch=10_000 - 60,
+            )
+            == "none"
+        )
+
+    def test_docker_desktop_restart_falls_back_to_relaunch_after_cooldown(self, wd):
+        assert (
+            _call(
+                wd,
+                engine_ok=False,
+                failures=8,
+                last_action="restart_docker_desktop",
+                last_epoch=10_000 - 10_000,
+            )
+            == "start_engine"
+        )
+
+
 class TestScriptInvariants:
     def test_no_sqlite_access(self):
         """WAL 红线：看门狗只探 HTTP 与 docker CLI，MUST NOT 直接读任何 SQLite。"""
@@ -170,6 +221,12 @@ class TestScriptInvariants:
         for action in ("start_engine", "compose_up", "restart_backend"):
             assert action in text
         assert "ACTION_COOLDOWN_S" in text
+
+    def test_dd_force_restart_uses_startfile_and_taskkill(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        assert "os.startfile" in text  # ShellExecute "open"：Popen 分离启动曾卡 DD
+        assert "taskkill" in text
+        assert "DD_KILL_AFTER_FAILURES" in text
 
     def test_dry_run_mode_exists(self):
         """--dry-run：只探不动作（人工演练/上线前验证用）。"""

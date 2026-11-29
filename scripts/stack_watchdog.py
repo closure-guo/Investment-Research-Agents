@@ -60,6 +60,11 @@ ACTION_NONE = "none"
 ACTION_START_ENGINE = "start_engine"
 ACTION_COMPOSE_UP = "compose_up"
 ACTION_RESTART_BACKEND = "restart_backend"
+ACTION_RESTART_DOCKER_DESKTOP = "restart_docker_desktop"
+
+# DD 卡启动升级：start_engine 后引擎持续不就绪达到该失败数 → force-kill DD 再拉
+# （2026-11-29 实录：DD 进程在但 backend 起不来，卡了 ~13 分钟靠人工 kill 才恢复）
+DD_KILL_AFTER_FAILURES = int(os.getenv("STACK_WATCHDOG_DD_KILL_AFTER_FAILURES", "6"))
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 _DETACHED_PROCESS = 0x00000008 if sys.platform == "win32" else 0
@@ -78,8 +83,11 @@ def decide(
     """分级自愈决策（纯函数，真值表钉死于 tests/test_stack_watchdog.py）。
 
     状态机：api 健康或维护期 → none；失败未达确认数 → none；引擎不在 →
-    start_engine；引擎在 → compose_up →（冷却后仍失败）restart_backend →
-    （冷却后仍失败）回到 compose_up，交替重试有界。所有动作共享一个冷却窗。
+    start_engine →（拉起后引擎仍不就绪且失败数达 DD_KILL_AFTER_FAILURES）→
+    restart_docker_desktop（force-kill 卡死的 DD 前端再拉——2026-11-29 实录：
+    DD 进程在但 backend 起不来，人工 kill+relaunch 才恢复）；引擎在 →
+    compose_up →（冷却后仍失败）restart_backend → 交替重试有界。
+    所有动作共享一个冷却窗。
     """
     if maintenance or api_ok:
         return ACTION_NONE
@@ -87,15 +95,26 @@ def decide(
         return ACTION_NONE
 
     in_grace = (
-        last_action in (ACTION_START_ENGINE, ACTION_COMPOSE_UP, ACTION_RESTART_BACKEND)
+        last_action
+        in (
+            ACTION_START_ENGINE,
+            ACTION_COMPOSE_UP,
+            ACTION_RESTART_BACKEND,
+            ACTION_RESTART_DOCKER_DESKTOP,
+        )
         and last_action_epoch > 0
         and (now_epoch - last_action_epoch) < ACTION_COOLDOWN_S
     )
     if not engine_ok:
-        # Docker Desktop 单实例：冷却内重复拉无意义
-        return (
-            ACTION_NONE if last_action == ACTION_START_ENGINE and in_grace else ACTION_START_ENGINE
-        )
+        if last_action == ACTION_RESTART_DOCKER_DESKTOP:
+            return ACTION_NONE if in_grace else ACTION_START_ENGINE
+        if last_action == ACTION_START_ENGINE:
+            if in_grace:
+                return ACTION_NONE
+            if consecutive_failures >= DD_KILL_AFTER_FAILURES:
+                # DD 进程在但长期不就绪（卡启动/更新弹窗）：force-kill 再拉
+                return ACTION_RESTART_DOCKER_DESKTOP
+        return ACTION_START_ENGINE
     if last_action in (ACTION_COMPOSE_UP, ACTION_RESTART_BACKEND) and in_grace:
         return ACTION_NONE
     if last_action == ACTION_COMPOSE_UP:
@@ -156,16 +175,30 @@ def _run_compose(repo_root: Path, args: list[str]) -> tuple[bool, str]:
 
 def execute(repo_root: Path, action: str) -> tuple[bool, str]:
     """执行自愈动作（调用方已过 decide 门控）；失败只返回明细，不抛出。"""
-    if action == ACTION_START_ENGINE:
+    if action in (ACTION_START_ENGINE, ACTION_RESTART_DOCKER_DESKTOP):
         if not Path(DOCKER_DESKTOP_EXE).exists():
             return False, f"Docker Desktop 不存在: {DOCKER_DESKTOP_EXE}"
         try:
-            subprocess.Popen(  # noqa: S603 - 固定路径启动，分离进程
-                [DOCKER_DESKTOP_EXE],
-                close_fds=True,
-                creationflags=_DETACHED_PROCESS | _CREATE_NO_WINDOW,
+            detail = ""
+            if action == ACTION_RESTART_DOCKER_DESKTOP:
+                # force-kill 卡死的 DD 全家（引擎未就绪，无在跑容器可伤）
+                subprocess.run(  # noqa: S603 - 固定白名单参数
+                    ["taskkill", "/F", "/IM", "Docker Desktop.exe"],  # noqa: S607
+                    capture_output=True,
+                    timeout=60,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                detail = "已 force-kill 旧 DD 进程；"
+            # os.startfile = ShellExecute "open"（与 cmd start 同路）。2026-11-29 实测
+            # Popen 分离启动有概率让 DD 卡在前端、backend 起不来；startfile 路径当日
+            # 人工恢复成功
+            if sys.platform == "win32":
+                os.startfile(DOCKER_DESKTOP_EXE)  # noqa: S606
+                return True, detail + "Docker Desktop 已拉起（引擎就绪由下一节拍确认）"
+            subprocess.Popen(  # noqa: S603 - 非 Windows 回退
+                [DOCKER_DESKTOP_EXE], close_fds=True
             )
-            return True, "Docker Desktop 已拉起（引擎就绪由下一节拍确认）"
+            return True, detail + "Docker Desktop 已拉起（引擎就绪由下一节拍确认）"
         except Exception as exc:  # noqa: BLE001
             return False, f"{type(exc).__name__}: {exc}"
     if action == ACTION_COMPOSE_UP:
