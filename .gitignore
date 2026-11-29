@@ -261,6 +261,8 @@ data/test-e2e-track-record.db*
 data/test-e2e-track-record-execution.db*
 data/test-e2e-ingest-*.db*
 data/test-e2e-operator-*.db*
+# 栈看门狗运行时状态（probe/watchdog 日志每节拍重写，不入库——2026-11-29 #642 误提交 probe.json）
+data/stack_watchdog/
 # 停止按钮 UI 专属套件独立库（playwright.factor-stop.config.ts 注入）
 data/test-e2e-stop-*.db*
 data/test-e2e-eval-ops.db*
