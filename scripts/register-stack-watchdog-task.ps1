@@ -17,7 +17,8 @@
 param(
   [switch]$Unregister,
   [string]$TaskName = 'investment-research-agents-stack-watchdog',
-  [int]$IntervalMinutes = 5
+  [int]$IntervalMinutes = 5,
+  [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,8 +34,7 @@ if ($Unregister) {
 }
 
 # Python 解析：优先仓库 venv（与生产依赖同源），退回 PATH 上的 python
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$venvPython = Join-Path $repoRoot '.venv\Scripts\python.exe'
+$venvPython = Join-Path $RepoRoot '.venv\Scripts\python.exe'
 if (Test-Path $venvPython) {
   $pythonExe = $venvPython
 } else {
@@ -43,10 +43,18 @@ if (Test-Path $venvPython) {
   $pythonExe = $cmd.Source
 }
 Write-Output "python: $pythonExe"
+Write-Output "repo-root: $RepoRoot"
 
-$watchdogScript = Join-Path $PSScriptRoot 'stack_watchdog.py'
-if (-not (Test-Path $watchdogScript)) { throw "watchdog script not found: $watchdogScript" }
-$taskLog = Join-Path $repoRoot 'data\stack_watchdog\watchdog-task.log'
+# 脚本拷贝到 LOCALAPPDATA 稳定位置：看门狗不随主检出切分支/脏树漂移
+# （2026-11-29 主检出被并行会话切到 closeout/* 分支时暴露）；重新注册即刷新拷贝
+$sourceScript = Join-Path $PSScriptRoot 'stack_watchdog.py'
+if (-not (Test-Path $sourceScript)) { throw "watchdog script not found: $sourceScript" }
+$stableDir = Join-Path $env:LOCALAPPDATA 'FinanceAgent\watchdog'
+New-Item -ItemType Directory -Force -Path $stableDir | Out-Null
+$stableScript = Join-Path $stableDir 'stack_watchdog.py'
+Copy-Item -Force $sourceScript $stableScript
+Write-Output "script copy: $stableScript"
+$taskLog = Join-Path $RepoRoot 'data\stack_watchdog\watchdog-task.log'
 
 # 无窗口 helper：GUI 子系统进程，CreateNoWindow 调 python，不产生可见控制台
 $helperDir = Join-Path $env:LOCALAPPDATA 'FinanceAgent\launcher'
@@ -85,7 +93,7 @@ function Initialize-HelperExe {
 Initialize-HelperExe
 
 $action = New-ScheduledTaskAction -Execute $helperExe `
-  -Argument "`"$pythonExe`" `"$watchdogScript`" `"$taskLog`""
+  -Argument "`"$pythonExe`" `"$stableScript`" `"$taskLog`" --repo-root `"$RepoRoot`""
 
 $triggerLogon = New-ScheduledTaskTrigger -AtLogOn
 $triggerEvery = New-ScheduledTaskTrigger -Once -At (Get-Date) `

@@ -40,10 +40,16 @@ static class Program
 
         try
         {
+            // args[3:] 原样透传给 python 脚本（注册脚本经此传 --repo-root <仓库根>）
+            var extra = new StringBuilder();
+            for (int i = 3; i < args.Length; i++)
+            {
+                extra.Append(' ').Append('"').Append(args[i]).Append('"');
+            }
             var psi = new ProcessStartInfo
             {
                 FileName = pythonExe,
-                Arguments = "\"" + scriptPath + "\"",
+                Arguments = "\"" + scriptPath + "\"" + extra.ToString(),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
