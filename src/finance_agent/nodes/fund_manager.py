@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import BaseModel, model_validator
 
 from finance_agent.langfuse_tracing import get_langfuse
 from finance_agent.models import FundManagerDecision, PriceCorrection
 from finance_agent.nodes._llm_utils import call_llm_for_json, focus_hint
+from finance_agent.nodes.validate import final_price_missing
 from finance_agent.prompts.loader import load_prompt_with_meta
 
 logger = logging.getLogger("finance_agent.fund_manager")
@@ -48,6 +53,82 @@ def final_integrity_notes(state: dict) -> list[tuple[str, str]]:
     return notes
 
 
+class _PriceTrioGateViolation(BaseModel):
+    """FM approve 硬闸违约上报载体（add-fm-price-trio-hard-gate）。
+
+    借 pydantic ValidationError 通道把缺口清单带进 call_llm_for_json 的重试后缀
+    （validate 钩子抛 ValidationError → 带错误摘要重试一次 → 仍失败上抛，重试
+    ≠ 降级）。字段仅用于组装可判读的违约消息，model_validator 恒抛。
+    """
+
+    missing: list[str]
+    detail: str
+
+    @model_validator(mode="after")
+    def _always_violation(self) -> _PriceTrioGateViolation:
+        raise ValueError(
+            "FM approve 硬闸违约：终稿执行动作可执行价位方案缺失 "
+            f"{self.missing}（{self.detail}）。出路：①申报 price_correction 补齐三件套"
+            "（条件入场仅豁免 entry_price，stop/target 任何形态必填）；"
+            "②改 reject（否决）；③改 return（退回交易层重拟）。"
+        )
+
+
+def _trigger_declared(final: object) -> bool:
+    """条件入场豁免判据：终稿申报 trigger_high/trigger_low 任一非空（dict/pydantic 双形态）。
+
+    触发位经 TradeDecision 清洗保证非 0 正值，0/None 均视为未申报。
+    """
+    if isinstance(final, dict):
+        return bool(final.get("trigger_high") or final.get("trigger_low"))
+    return bool(getattr(final, "trigger_high", None) or getattr(final, "trigger_low", None))
+
+
+def _price_trio_gate_validator(state: dict) -> Callable[[dict], Any]:
+    """构造带三件套硬闸的 FundManagerDecision 校验钩子（call_llm_for_json validate 位）。
+
+    approve + 执行动作（buy / sell+short）+ 终稿价位缺失（非豁免）→ 经
+    _PriceTrioGateViolation 抛 ValidationError（缺口清单随摘要进重试 prompt）；
+    重试仍违规 → 上抛中断管线（同枚举校验先例：重试 ≠ 降级）。FM 申报
+    price_correction 时按回写后的有效三价复检——三价齐备视为补齐放行。
+    条件入场豁免：`missing ⊆ {entry_price}` 且触发位已申报（豁免仅覆盖
+    entry_price——申报触发位不能替代 stop/target，#626 评审拍板边界）。
+    sell_type=exit 与 reject/return 不适用本闸。
+    """
+
+    def _validate(data: dict) -> FundManagerDecision:
+        parsed = FundManagerDecision.model_validate(data)
+        if parsed.decision != "approve":
+            return parsed
+        final = state.get("final_trade_decision")
+        has_body = hasattr(final, "model_dump") or (isinstance(final, dict) and bool(final))
+        if not has_body:
+            return parsed  # 终稿缺失非本闸职责（下游既有语义处置）
+        effective = final
+        if parsed.price_correction is not None:
+            effective = _apply_price_correction(final, parsed.price_correction)
+        missing = final_price_missing(effective)
+        if not missing:
+            return parsed
+        if isinstance(effective, dict):
+            action = str(effective.get("action") or "")
+            sell_type = effective.get("sell_type")
+        else:
+            action = str(getattr(effective, "action", "") or "")
+            sell_type = getattr(effective, "sell_type", None)
+        is_execution = action == "buy" or (action == "sell" and str(sell_type or "") == "short")
+        if not is_execution:
+            return parsed
+        if set(missing) <= {"entry_price"} and _trigger_declared(effective):
+            return parsed  # 条件入场豁免：入场价由触发位承载
+        _PriceTrioGateViolation.model_validate(
+            {"missing": missing, "detail": f"action={action} sell_type={sell_type}"}
+        )
+        return parsed  # 不可达：上一行恒抛
+
+    return _validate
+
+
 def fund_manager(state: dict) -> dict:
     """Layer V Fund Manager — 审批/拒绝/退回。"""
     context = _build_fund_manager_context(state)
@@ -65,7 +146,9 @@ def fund_manager(state: dict) -> dict:
         prompt_name=_pinfo.prompt_name,
         prompt_version=_pinfo.prompt_version,
         # approve 缺 action/confidence 带错误摘要重试一次；仍缺向上抛（重试 ≠ 降级）
-        validate=FundManagerDecision.model_validate,
+        # + 三件套硬闸（add-fm-price-trio-hard-gate）：approve 执行动作价位缺失
+        # （非豁免）同样经该通道带缺口清单重试一次，重试仍违规上抛中断管线
+        validate=_price_trio_gate_validator(state),
     )
     # 枚举强校验：非法值/缺键抛 ValidationError 中断管线，不静默降级为 approve
     # （加固前为 data["decision"] 裸取键，非法值经 routing 的 else 分支被当作批准放行）

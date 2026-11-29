@@ -87,3 +87,5 @@ OUTCOME_DEFAULT_HORIZON_DAYS 联动，该配置变更时本段须同步更新）
 - 「辩论锚点告警」：辩论论点中数字不可溯源（value_mismatch）、锚点未解析（unresolved/missing）、或声明指向结构化字段但仅舆情文本命中（echo_only）的条目。列为论据矛盾候选——可溯源与否是可追溯性问题，支持性判断仍归你。
 
 上下文出现「数据口径披露」段时，将其作为决策数字与管线确定性计算的交叉核对基准：发现你引用的数字与披露段不一致时，MUST 在 `reasoning` 中说明口径差异。
+
+**三件套硬闸**：你 approve 的终稿为执行动作（buy / sell+short）时，可执行价位方案（entry_price / stop_loss / target_price 三件套）必须齐备——条件入场（终稿申报 trigger_high/trigger_low）仅豁免 entry_price（入场价由触发位承载），stop_loss 与 target_price 任何形态下都不可缺。价位方案残缺时 approve 将被管线硬拦：你必须在缺口存在时三选一并显式申报——①凭审批上下文中的价位依据申报 `price_correction` 补齐三件套；②改 `reject`（否决）；③改 `return`（退回交易层重拟）。MUST NOT 在已知缺口时仍 approve 裸方案。

@@ -30,6 +30,9 @@ def _base_state() -> dict:
             "action": "buy",
             "confidence": 0.75,
             "reasoning": "...",
+            "entry_price": 100.0,
+            "stop_loss": 90.0,
+            "target_price": 120.0,
         },
         "return_count": 0,
     }
@@ -213,6 +216,117 @@ class TestApproveFieldRetry:
         mock_llm.return_value = _mock_response("approve")
         fund_manager(_base_state())
         assert mock_llm.call_count == 1
+
+
+class TestPriceTrioHardGate:
+    """FM approve 执行动作三件套硬闸（add-fm-price-trio-hard-gate，#626 缺口 B）。
+
+    000957（2026-11-24，trace 9da9ac9c）实证：终稿三件套全 null、risk 层打回一次
+    仍缺、软标注如实进 FM 上下文，FM 仍 approve 入库——spec MUST 无硬性承担者。
+    硬闸：approve + 执行动作（buy / sell+short）+ 价位缺失非豁免 → 带缺口清单
+    重试一次（三条出路：price_correction 补齐 / reject / return）→ 仍违规抛异常
+    中断管线；豁免仅覆盖 entry_price 且须申报触发位。
+    """
+
+    def _violating_state(self, **overrides: object) -> dict:
+        final = {"action": "buy", "confidence": 0.75, "reasoning": "..."}
+        final.update(overrides)
+        return {"final_trade_decision": final, "return_count": 0}
+
+    @patch("finance_agent.nodes._llm_utils.call_llm_streaming")
+    def test_buy_missing_trio_retry_then_raises(self, mock_llm):
+        mock_llm.side_effect = [_mock_response("approve"), _mock_response("approve")]
+        with _pin_single_profile(), pytest.raises(ValidationError):
+            fund_manager(self._violating_state())
+        assert mock_llm.call_count == 2
+        # 重试 prompt 携带缺口清单与三条出路（FM 可据此补价或改判）
+        retry_prompt = mock_llm.call_args_list[1].args[0]
+        assert "entry_price" in retry_prompt
+        assert "price_correction" in retry_prompt
+
+    @patch("finance_agent.nodes._llm_utils.call_llm_streaming")
+    def test_price_correction_retry_passes(self, mock_llm):
+        bare = json.dumps(
+            {"decision": "approve", "action": "buy", "confidence": 0.6, "reasoning": "r"},
+            ensure_ascii=False,
+        )
+        corrected = json.dumps(
+            {
+                "decision": "approve",
+                "action": "buy",
+                "confidence": 0.6,
+                "reasoning": "凭审批上下文价位依据补齐三件套",
+                "price_correction": {
+                    "reason": "按辩论共识重设执行参数",
+                    "entry_price": 9.25,
+                    "stop_loss": 8.76,
+                    "target_price": 10.5,
+                },
+            },
+            ensure_ascii=False,
+        )
+        mock_llm.side_effect = [bare, corrected]
+        with _pin_single_profile():
+            result = fund_manager(self._violating_state())
+        assert result["fund_manager_decision"] == "approve"
+        final = result["final_trade_decision"]
+        assert final["entry_price"] == 9.25
+        assert final["stop_loss"] == 8.76 and final["target_price"] == 10.5
+        assert final["price_level_corrected"] is True
+
+    @patch("finance_agent.nodes._llm_utils.call_llm_streaming")
+    def test_conditional_entry_exempts_entry_price_only(self, mock_llm):
+        """条件入场（触发位已申报）仅豁免 entry_price：直接放行零重试。"""
+        mock_llm.return_value = _mock_response("approve")
+        result = fund_manager(
+            self._violating_state(trigger_low=3.22, stop_loss=90.0, target_price=120.0)
+        )
+        assert result["fund_manager_decision"] == "approve"
+        assert mock_llm.call_count == 1
+
+    @patch("finance_agent.nodes._llm_utils.call_llm_streaming")
+    def test_trigger_declared_but_stop_missing_still_raises(self, mock_llm):
+        """豁免不因申报触发位扩及全三件套：缺 stop/target 仍硬拦。"""
+        mock_llm.side_effect = [_mock_response("approve"), _mock_response("approve")]
+        with _pin_single_profile(), pytest.raises(ValidationError):
+            fund_manager(
+                self._violating_state(trigger_high=10.5, entry_price=9.0, target_price=12.0)
+            )
+
+    @patch("finance_agent.nodes._llm_utils.call_llm_streaming")
+    def test_sell_short_missing_trio_gated(self, mock_llm):
+        mock_llm.side_effect = [_mock_response("approve"), _mock_response("approve")]
+        with _pin_single_profile(), pytest.raises(ValidationError):
+            fund_manager(self._violating_state(action="sell", sell_type="short"))
+
+    @patch("finance_agent.nodes._llm_utils.call_llm_streaming")
+    def test_exit_decision_not_gated(self, mock_llm):
+        """sell_type=exit 无新建仓参数：三件套缺失不适用本闸（exit_schedule 由既有检查承担）。"""
+        mock_llm.return_value = _mock_response("approve")
+        result = fund_manager(
+            self._violating_state(
+                action="sell", sell_type="exit", exit_schedule="分两批：现价减半、跌破600清仓"
+            )
+        )
+        assert result["fund_manager_decision"] == "approve"
+        assert mock_llm.call_count == 1
+
+    @patch("finance_agent.nodes._llm_utils.call_llm_streaming")
+    def test_reject_with_missing_trio_not_gated(self, mock_llm):
+        """reject/return 不落库不执行是既有语义，硬闸只在 approve 非法组合上。"""
+        mock_llm.return_value = _mock_response("reject")
+        result = fund_manager(self._violating_state())
+        assert result["fund_manager_decision"] == "reject"
+        assert mock_llm.call_count == 1
+
+    def test_prompt_has_price_trio_gate_clause(self):
+        """提示词义务：三件套硬闸告知 + 三条出路（缺口存在时 MUST NOT approve 裸方案）。"""
+        prompt = (
+            Path(__file__).resolve().parents[2] / "src/finance_agent/prompts/fund_manager.md"
+        ).read_text(encoding="utf-8")
+        assert "三件套硬闸" in prompt
+        assert "price_correction" in prompt
+        assert "entry_price" in prompt  # 豁免边界（条件入场仅豁免 entry）进入提示词
 
 
 def test_final_integrity_notes_includes_price_gate_note():
