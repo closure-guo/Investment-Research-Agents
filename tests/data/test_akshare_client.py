@@ -188,6 +188,75 @@ class TestFetchIndustry:
         assert "行业" not in result
 
 
+class TestFetchIndustryMapSw:
+    """申万一级行业成分批量映射（add-sw-industry-source）。"""
+
+    @patch("finance_agent.data.akshare_client.ak")
+    def test_merges_industries_and_normalizes_codes(self, mock_ak, client):
+        mock_ak.sw_index_first_info.return_value = pd.DataFrame(
+            {
+                "行业代码": ["801010.SI", "801030.SI"],
+                "行业名称": ["农林牧渔", "基础化工"],
+            }
+        )
+        mock_ak.index_component_sw.side_effect = lambda symbol: pd.DataFrame(
+            {
+                "证券代码": ["000505", "600001"] if symbol == "801010" else ["000505", "300001"],
+                "证券名称": ["a", "b"],
+            }
+        )
+
+        result = client.fetch_industry_map_sw()
+
+        assert result == {
+            "000505": "农林牧渔",
+            "600001": "农林牧渔",
+            "300001": "基础化工",
+        }
+
+    @patch("finance_agent.data.akshare_client.ak")
+    def test_single_industry_failure_does_not_abort(self, mock_ak, client):
+        mock_ak.sw_index_first_info.return_value = pd.DataFrame(
+            {
+                "行业代码": ["801010.SI", "801030.SI"],
+                "行业名称": ["农林牧渔", "基础化工"],
+            }
+        )
+
+        def component(symbol):
+            if symbol == "801010":
+                raise RuntimeError("sw down")
+            return pd.DataFrame({"证券代码": ["300001"], "证券名称": ["c"]})
+
+        mock_ak.index_component_sw.side_effect = component
+
+        result = client.fetch_industry_map_sw()
+
+        assert result == {"300001": "基础化工"}
+
+    @patch("finance_agent.data.akshare_client.ak")
+    def test_empty_industry_list_returns_empty(self, mock_ak, client):
+        mock_ak.sw_index_first_info.return_value = pd.DataFrame({"行业代码": [], "行业名称": []})
+
+        assert client.fetch_industry_map_sw() == {}
+
+    @patch("finance_agent.data.akshare_client.ak")
+    def test_invalid_codes_are_skipped(self, mock_ak, client):
+        mock_ak.sw_index_first_info.return_value = pd.DataFrame(
+            {"行业代码": ["801010.SI"], "行业名称": ["农林牧渔"]}
+        )
+        mock_ak.index_component_sw.return_value = pd.DataFrame(
+            {
+                "证券代码": ["abc", "", None, "600001"],
+                "证券名称": ["x", "y", "z", "w"],
+            }
+        )
+
+        result = client.fetch_industry_map_sw()
+
+        assert result == {"600001": "农林牧渔"}
+
+
 class TestFetchStockQuote:
     """update-quote-primary-source：东财 spot 降为回退1（腾讯主源 down 前提钉死）。"""
 

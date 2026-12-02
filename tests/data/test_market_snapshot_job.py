@@ -299,17 +299,22 @@ class FakeSnapshotClient:
         delist=None,
         spot_failure=None,
         industry=None,
+        sw_map=None,
+        sw_fail=False,
     ):
         self.calendar = calendar
         self.spot = spot
         self.listing = listing
         self.delist = delist
         self.industry = industry or {}
+        self.sw_map = sw_map or {}
+        self.sw_fail = sw_fail
         self.calendar_calls = 0
         self.spot_calls = 0
         self.listing_calls = 0
         self.delist_calls = 0
         self.industry_calls = 0
+        self.sw_calls = 0
         self._spot_sequence = spot if isinstance(spot, list) else None
         self.last_spot_failure = dict(spot_failure) if spot_failure else {}
 
@@ -335,6 +340,12 @@ class FakeSnapshotClient:
     def fetch_industry(self, code):
         self.industry_calls += 1
         return self.industry.get(code, {})
+
+    def fetch_industry_map_sw(self):
+        self.sw_calls += 1
+        if self.sw_fail:
+            raise RuntimeError("sw down")
+        return dict(self.sw_map)
 
     def fetch_symbol_history_raw_qfq(self, code, start, end):  # 日批不调用；回填才用
         return None
@@ -953,34 +964,100 @@ class TestRebaseGapGuard:
 
 
 class TestIndustryRefresh:
-    """extend-factor-library-coverage §8：主表刷新分支对缺行业代码增量补抓（best-effort）。"""
+    """add-sw-industry-source：主表刷新分支优先申万映射，失败才回落逐票（best-effort）。"""
 
-    def test_refresh_writes_missing_industry(self, tmp_path):
+    def test_refresh_prefers_sw_and_skips_per_stock(self, tmp_path):
         db = tmp_path / "snap.db"
         client = FakeSnapshotClient(
             calendar=[_D3],
             spot=_spot(10.5, 10.0),
             listing=[{"code": "600519", "name": "贵州茅台", "list_date": "2001-08-27"}],
-            industry={"600519": {"name": "贵州茅台", "industry": "食品饮料"}},
+            sw_map={"600519": "食品饮料"},
+            industry={"600519": {"name": "贵州茅台", "industry": "白酒"}},
         )
         out = run_market_snapshot_batch(_D3, client=client, db_path=db)
+
         assert out["master"] == "refreshed"
         assert out["industry"] == "refreshed"
         assert get_security_master(db)["600519"]["industry_l1"] == "食品饮料"
+        assert client.sw_calls == 1
+        assert client.industry_calls == 0  # 不逐票取数
 
-    def test_refresh_skips_when_industry_unavailable(self, tmp_path):
+    def test_refresh_sw_missing_code_stays_empty_without_cninfo_fallback(self, tmp_path):
         db = tmp_path / "snap.db"
         client = FakeSnapshotClient(
             calendar=[_D3],
             spot=_spot(10.5, 10.0),
             listing=[{"code": "600519", "name": "贵州茅台", "list_date": "2001-08-27"}],
+            sw_map={"000001": "银行"},  # 映射可用但不含 600519
+            industry={"600519": {"name": "贵州茅台", "industry": "白酒"}},
+        )
+        out = run_market_snapshot_batch(_D3, client=client, db_path=db)
+
+        assert out["industry"] == "skipped"
+        assert get_security_master(db)["600519"]["industry_l1"] is None
+        assert client.industry_calls == 0  # 不跨体系补齐
+
+    def test_refresh_pool_excludes_b_share_and_delisted(self, tmp_path):
+        """增量补抓只处理在册 A 股：B 股与已退市代码不进目标池。"""
+        db = tmp_path / "snap.db"
+        upsert_security_master(
+            [
+                {"code": "900901", "name": "沪B", "list_date": "2020-01-02"},
+                {
+                    "code": "600002",
+                    "name": "已退市",
+                    "list_date": "2010-01-02",
+                    "delist_date": "2023-01-02",
+                },
+            ],
+            db_path=db,
+        )
+        client = FakeSnapshotClient(
+            calendar=[_D2],
+            spot=_spot(10.5, 10.0),
+            listing=[{"code": "600519", "name": "贵州茅台", "list_date": "2001-08-27"}],
+            sw_map={"600519": "食品饮料", "900901": "银行", "600002": "房地产"},
+        )
+        out = run_market_snapshot_batch(_D2, client=client, db_path=db)
+
+        assert out["industry"] == "refreshed"
+        master = get_security_master(db)
+        assert master["600519"]["industry_l1"] == "食品饮料"
+        assert master["900901"]["industry_l1"] is None
+        assert master["600002"]["industry_l1"] is None
+
+    def test_refresh_sw_failure_falls_back_to_cninfo(self, tmp_path):
+        db = tmp_path / "snap.db"
+        client = FakeSnapshotClient(
+            calendar=[_D3],
+            spot=_spot(10.5, 10.0),
+            listing=[{"code": "600519", "name": "贵州茅台", "list_date": "2001-08-27"}],
+            sw_fail=True,
+            industry={"600519": {"name": "贵州茅台", "industry": "食品饮料"}},
+        )
+        out = run_market_snapshot_batch(_D3, client=client, db_path=db)
+
+        assert out["industry"] == "refreshed"
+        assert get_security_master(db)["600519"]["industry_l1"] == "食品饮料"
+        assert client.sw_calls == 1
+        assert client.industry_calls == 1
+
+    def test_refresh_skips_when_both_sources_empty(self, tmp_path):
+        db = tmp_path / "snap.db"
+        client = FakeSnapshotClient(
+            calendar=[_D3],
+            spot=_spot(10.5, 10.0),
+            listing=[{"code": "600519", "name": "贵州茅台", "list_date": "2001-08-27"}],
+            sw_map={},
             industry={},
         )
         out = run_market_snapshot_batch(_D3, client=client, db_path=db)
+
         assert out["industry"] == "skipped"
         assert get_security_master(db)["600519"]["industry_l1"] is None
 
-    def test_industry_lookup_failure_does_not_break_batch(self, tmp_path):
+    def test_refresh_failure_does_not_break_batch(self, tmp_path):
         db = tmp_path / "snap.db"
 
         class _Failing(FakeSnapshotClient):
@@ -991,8 +1068,10 @@ class TestIndustryRefresh:
             calendar=[_D3],
             spot=_spot(10.5, 10.0),
             listing=[{"code": "600519", "name": "贵州茅台", "list_date": "2001-08-27"}],
+            sw_fail=True,
         )
         out = run_market_snapshot_batch(_D3, client=client, db_path=db)
+
         assert out["written"] == 1  # 日批照常成功
         assert out["industry"] == "failed"
         assert get_security_master(db)["600519"]["industry_l1"] is None
