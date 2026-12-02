@@ -974,6 +974,53 @@ class AKShareClient:
             self.sources_seen["industry"].update({"cninfo", "missing"})
         return result
 
+    def fetch_industry_map_sw(self) -> dict[str, str]:
+        """申万一级行业成分批量映射（add-sw-industry-source）。
+
+        一次拉取申万一级 31 个行业的成分股，返回 ``{6 位代码: 行业名称}``。
+        单行业取数失败只告警并继续其余行业；空代码/空行业名跳过。用于行业门类
+        回填与周一增量补抓，避免逐票 cninfo 的低命中率与长耗时。
+        """
+
+        def _clean(value: object) -> str:
+            if not isinstance(value, (str, int, float)) or pd.isna(value):
+                return ""
+            return str(value).strip()
+
+        industries = _call_ak(ak.sw_index_first_info)
+        if industries is None or industries.empty:
+            logger.warning("申万一级行业清单不可用，行业批量映射返回空")
+            return {}
+        mapping: dict[str, str] = {}
+        failed = 0
+        for _, row in industries.iterrows():
+            raw_code = _clean(row.get("行业代码"))
+            name = _clean(row.get("行业名称"))
+            symbol = raw_code.split(".")[0]
+            if not symbol or not name:
+                continue
+            components = _call_ak(ak.index_component_sw, symbol=symbol)
+            if components is None or components.empty:
+                failed += 1
+                logger.warning("申万行业成分取数失败/空: %s %s", symbol, name)
+                continue
+            code_col = next(
+                (col for col in ("证券代码", "code") if col in components.columns), None
+            )
+            if code_col is None:
+                failed += 1
+                logger.warning("申万行业成分缺证券代码列: %s %s", symbol, name)
+                continue
+            for raw in components[code_col].tolist():
+                code = _clean(raw).split(".")[0]
+                if len(code) == 6 and code.isdigit():
+                    mapping.setdefault(code, name)
+        if mapping:
+            self.sources_seen["industry"].add("sw")
+        if failed:
+            logger.warning("申万行业批量映射完成：%d 个行业失败，映射 %d 只", failed, len(mapping))
+        return mapping
+
     def fetch_industry_constituents(self, industry_name: str) -> list[dict] | None:
         """行业板块成分股（complete-peer-pipeline：无显式对标股时的自动选取输入）。
 

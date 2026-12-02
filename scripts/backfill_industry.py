@@ -1,19 +1,23 @@
-"""行业门类历史回填（extend-factor-library-coverage §9，运维脚本）。
+"""行业门类历史回填（add-sw-industry-source，运维脚本）。
 
 **推荐以容器内执行**（热库在 named volume；宿主机直跑会被 ``hotdb_guard`` 拒绝）::
 
-    # 探针：先摸 50 票成功率（< 阈值即中止、不写库）
+    # 探针：先摸前 50 只的映射覆盖率（< 阈值即中止、不写库）
     docker compose exec -T backend python scripts/backfill_industry.py --probe 50
     # 全量：探针通过后同命令跑全量
     docker compose exec -T backend python scripts/backfill_industry.py
 
-- 缺省标的池 = 证券主表（``security_master``）中 ``industry_l1`` 为空的在册代码；
-  ``--symbols`` 显式指定时按给定清单处理。主表为空且未显式指定 → 退 2。
-- 逐只 ``fetch_industry``（东财个股信息 → cninfo 降级，客户端内建），只写**非空**
-  行业；写回经 ``update_security_master_industry``（幂等，空值不覆盖既有值）。
-- 探针门禁：``--probe N`` 时先跑前 N 只并算成功率，低于 ``--min-success-rate``
-  （默认 0.9）即整批中止（退出码 1、不写库）。
-- 单只取数异常只计数（``failed``）不中断；``--dry-run`` 只取数不写库。
+- 默认源 ``--source sw``：申万一级行业成分批量映射，缺省标的池 = **在册 A 股**
+  （``delist_date`` 为空，排除 900/200 开头的 B 股）；对池内全部代码写入申万
+  一级名称，包括已有非空 ``industry_l1`` 的代码——把既有 cninfo 细分类统一为
+  申万口径。映射未覆盖的代码（如 920xxx 北交所）保持空值，MUST NOT 跨体系补齐。
+- 降级源 ``--source cninfo``：保留旧语义——缺省池 = ``industry_l1`` 为空的代码，
+  逐只 ``fetch_industry``（东财 → cninfo 降级），只写非空、不覆盖既有值。
+- ``--symbols`` 显式指定时按给定清单处理。主表为空且未显式指定 → 退 2。
+- 探针门禁：``--probe N`` 时看前 N 只目标代码的映射覆盖率（cninfo 源为逐票
+  取数成功率），低于 ``--min-success-rate``（默认 0.9）即整批中止（退出码 1、
+  不写库）。
+- 单只/单行业取数异常只计数（``failed``）不中断；``--dry-run`` 只取数不写库。
 - ``--allow-host-write`` 显式绕过宿主护栏（仅限确知在操作回滚副本）。
 
 退出码：0 正常；1 探针门禁未过；2 参数 / 标的池 / 环境护栏错误。
@@ -41,6 +45,9 @@ logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# B 股前缀（沪 900 / 深 200）：不属于 A 股因子域，不纳入申万回填池
+_B_SHARE_PREFIXES: tuple[str, ...] = ("900", "200")
+
 
 def _industry_of(info: Any) -> str | None:
     """``fetch_industry`` 返回 → 非空行业字符串；缺失/空 → None。"""
@@ -51,7 +58,7 @@ def _industry_of(info: Any) -> str | None:
 
 
 def _missing_industry_codes(db_path: str | Path | None) -> list[str]:
-    """缺省回填池：证券主表中 ``industry_l1`` 为空的在册代码（升序）。"""
+    """cninfo 缺省池：证券主表中 ``industry_l1`` 为空的代码（升序）。"""
     return sorted(
         code
         for code, row in get_security_master(db_path=db_path).items()
@@ -59,28 +66,98 @@ def _missing_industry_codes(db_path: str | Path | None) -> list[str]:
     )
 
 
-def run_backfill(
-    *,
-    symbols: list[str] | None = None,
-    db_path: str | Path | None = None,
-    dry_run: bool = False,
-    sleep_seconds: float = 0.0,
-    probe: int | None = None,
-    min_success_rate: float = 0.9,
-    client: Any = None,
+def _active_a_share_codes(db_path: str | Path | None) -> list[str]:
+    """申万缺省池：在册 A 股（``delist_date`` 为空，排除 B 股 900/200）。"""
+    return sorted(
+        code
+        for code, row in get_security_master(db_path=db_path).items()
+        if not str(row.get("delist_date") or "").strip() and not code.startswith(_B_SHARE_PREFIXES)
+    )
+
+
+def _empty_summary(
+    *, attempted: int, found: int, probe_rate: float | None, source: str, failed: int = 0
 ) -> dict[str, Any]:
-    """逐票回填 ``security_master.industry_l1``，返回摘要。
+    return {
+        "attempted": attempted,
+        "found": found,
+        "uncovered": attempted - found,
+        "failed": failed,
+        "written": 0,
+        "probe_success_rate": probe_rate,
+        "aborted": True,
+        "source": source,
+    }
 
-    摘要：``attempted`` / ``found``（取到非空行业数）/ ``failed``（取数异常数）/
-    ``written``（写回行数）/ ``probe_success_rate``（未开探针 → None）/
-    ``aborted``（探针门禁未过 → true，此时不写库）。
-    """
-    client = client or AKShareClient()
-    if symbols is None:
-        candidates = _missing_industry_codes(db_path)
-    else:
-        candidates = [code for raw in symbols if (code := _norm_code(raw))]
 
+def _run_sw_backfill(
+    *,
+    candidates: list[str],
+    db_path: str | Path | None,
+    dry_run: bool,
+    probe: int | None,
+    min_success_rate: float,
+    client: Any,
+) -> dict[str, Any]:
+    """申万批量映射回填：一次取图、覆盖率探针、全池覆盖写入。"""
+    attempted = len(candidates)
+    try:
+        mapping = client.fetch_industry_map_sw() or {}
+    except Exception as e:  # noqa: BLE001 - 映射整体失败按空图处理
+        logger.error("申万行业批量映射失败: %s", e)
+        mapping = {}
+    failed = 0 if mapping else 1
+
+    probe_at = min(probe, attempted) if probe and probe > 0 else None
+    probe_rate: float | None = None
+    if probe_at:
+        probe_codes = candidates[:probe_at]
+        hits = sum(1 for code in probe_codes if code in mapping)
+        probe_rate = hits / probe_at
+
+    if not mapping:
+        logger.error("申万行业映射为空，整批中止、未写库")
+        return _empty_summary(
+            attempted=attempted, found=0, probe_rate=probe_rate, source="sw", failed=failed
+        )
+
+    if probe_rate is not None and probe_rate < min_success_rate:
+        logger.error(
+            "行业回填探针未过：映射覆盖率 %.1f%% < %.1f%%（%d 只目标），整批中止、未写库",
+            probe_rate * 100,
+            min_success_rate * 100,
+            attempted,
+        )
+        found = sum(1 for code in candidates if code in mapping)
+        return _empty_summary(
+            attempted=attempted, found=found, probe_rate=probe_rate, source="sw", failed=failed
+        )
+
+    target = {code: mapping[code] for code in candidates if code in mapping}
+    written = 0 if dry_run else update_security_master_industry(target, db_path=db_path)
+    return {
+        "attempted": attempted,
+        "found": len(target),
+        "uncovered": attempted - len(target),
+        "failed": failed,
+        "written": written,
+        "probe_success_rate": probe_rate,
+        "aborted": False,
+        "source": "sw",
+    }
+
+
+def _run_cninfo_backfill(
+    *,
+    candidates: list[str],
+    db_path: str | Path | None,
+    dry_run: bool,
+    sleep_seconds: float,
+    probe: int | None,
+    min_success_rate: float,
+    client: Any,
+) -> dict[str, Any]:
+    """cninfo 逐票回填（降级/调试）：只补空值、不覆盖既有值。"""
     mapping: dict[str, str] = {}
     attempted = 0
     failed = 0
@@ -117,36 +194,96 @@ def run_backfill(
         return {
             "attempted": attempted,
             "found": len(mapping),
+            "uncovered": 0,
             "failed": failed,
             "written": 0,
             "probe_success_rate": probe_rate,
             "aborted": True,
+            "source": "cninfo",
         }
 
     written = 0 if dry_run else update_security_master_industry(mapping, db_path=db_path)
     return {
         "attempted": attempted,
         "found": len(mapping),
+        "uncovered": 0,
         "failed": failed,
         "written": written,
         "probe_success_rate": probe_rate,
         "aborted": False,
+        "source": "cninfo",
     }
+
+
+def run_backfill(
+    *,
+    symbols: list[str] | None = None,
+    db_path: str | Path | None = None,
+    dry_run: bool = False,
+    sleep_seconds: float = 0.0,
+    probe: int | None = None,
+    min_success_rate: float = 0.9,
+    source: str = "sw",
+    client: Any = None,
+) -> dict[str, Any]:
+    """回填 ``security_master.industry_l1``，返回摘要。
+
+    ``source="sw"``（默认）走申万一级批量映射与在册 A 股全池；``source="cninfo"``
+    走逐票降级路径与缺行业池。摘要：``attempted`` / ``found`` / ``uncovered`` /
+    ``failed`` / ``written`` / ``probe_success_rate``（未开探针 → None）/
+    ``aborted``（探针未过或映射为空 → true，此时不写库）/ ``source``。
+    """
+    if source not in ("sw", "cninfo"):
+        raise ValueError(f"未知行业源: {source}")
+    client = client or AKShareClient()
+    if symbols is None:
+        candidates = (
+            _active_a_share_codes(db_path) if source == "sw" else _missing_industry_codes(db_path)
+        )
+    else:
+        candidates = [code for raw in symbols if (code := _norm_code(raw))]
+
+    if source == "sw":
+        return _run_sw_backfill(
+            candidates=candidates,
+            db_path=db_path,
+            dry_run=dry_run,
+            probe=probe,
+            min_success_rate=min_success_rate,
+            client=client,
+        )
+    return _run_cninfo_backfill(
+        candidates=candidates,
+        db_path=db_path,
+        dry_run=dry_run,
+        sleep_seconds=sleep_seconds,
+        probe=probe,
+        min_success_rate=min_success_rate,
+        client=client,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="行业门类历史回填（security_master.industry_l1；运维脚本）"
     )
-    parser.add_argument("--symbols", default=None, help="逗号分隔代码列表；缺省取缺行业代码")
+    parser.add_argument(
+        "--source",
+        choices=("sw", "cninfo"),
+        default="sw",
+        help="行业源：sw=申万一级批量映射（默认，覆盖既有口径）；cninfo=逐票降级",
+    )
+    parser.add_argument("--symbols", default=None, help="逗号分隔代码列表；缺省取缺省池")
     parser.add_argument("--limit", type=int, default=None, help="最多处理 N 只（标的池截断）")
-    parser.add_argument("--sleep", type=float, default=0.5, help="逐票取数间隔秒数（默认 0.5）")
+    parser.add_argument(
+        "--sleep", type=float, default=0.5, help="cninfo 逐票取数间隔秒数（默认 0.5）"
+    )
     parser.add_argument("--probe", type=int, default=50, help="探针票数（默认 50；0 关闭门禁）")
     parser.add_argument(
         "--min-success-rate",
         type=float,
         default=0.9,
-        help="探针成功率门禁（默认 0.9；低于即中止不写库）",
+        help="探针成功率/覆盖率门禁（默认 0.9；低于即中止不写库）",
     )
     parser.add_argument("--db", default=None, help="快照库路径（缺省 SNAPSHOT_DB_PATH/默认）")
     parser.add_argument("--dry-run", action="store_true", help="只取数计数，不写库")
@@ -187,7 +324,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         # 显式物化缺省池 → --limit 可截断（探针/小批试跑）
-        symbols = _missing_industry_codes(args.db)
+        symbols = (
+            _active_a_share_codes(args.db)
+            if args.source == "sw"
+            else _missing_industry_codes(args.db)
+        )
     if args.limit is not None:
         symbols = symbols[: max(args.limit, 0)]
         if not symbols:
@@ -201,17 +342,19 @@ def main(argv: list[str] | None = None) -> int:
         sleep_seconds=args.sleep,
         probe=args.probe if args.probe > 0 else None,
         min_success_rate=args.min_success_rate,
+        source=args.source,
     )
     rate = summary["probe_success_rate"]
     print(
         "行业回填完成: "
-        f"attempted={summary['attempted']} found={summary['found']} "
-        f"failed={summary['failed']} written={summary['written']}"
-        f" probe_success_rate={'n/a' if rate is None else f'{rate:.1%}'}"
+        f"source={summary['source']} attempted={summary['attempted']} "
+        f"found={summary['found']} uncovered={summary['uncovered']} "
+        f"failed={summary['failed']} written={summary['written']} "
+        f"probe_success_rate={'n/a' if rate is None else f'{rate:.1%}'}"
         + (" [dry-run]" if args.dry_run else "")
     )
     if summary["aborted"]:
-        print("探针成功率未达门禁——整批中止、未写库（退出码 1）", file=sys.stderr)
+        print("探针成功率/映射覆盖率未达门禁——整批中止、未写库（退出码 1）", file=sys.stderr)
         return 1
     return 0
 

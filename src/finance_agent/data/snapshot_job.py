@@ -110,22 +110,49 @@ _INDUSTRY_REFRESH_LIMIT = 50
 def _refresh_missing_industry(client: Any, db_path: str | Path | None) -> str:
     """主表刷新分支：对缺行业（``industry_l1`` 空）的在册代码增量补抓。
 
-    best-effort：单只取数失败只 WARN 并继续；写回失败只 WARN。返回状态供摘要
-    ``industry``：``refreshed``（有写回）/``skipped``（无可补或无行业产出）/
-    ``failed``（取数全败或写回失败）。MUST NOT 因行业缺失让日批失败。
+    优先申万一级批量映射（add-sw-industry-source）：映射可用时只补映射内的代码，
+    映射未覆盖的代码保持空值（MUST NOT 回落到另一套分类体系）；仅当批量映射整体
+    取数失败（异常或空图）时，才回落既有 cninfo 逐票路径。任一步失败只 WARN，
+    MUST NOT 因行业缺失让日批失败。返回状态供摘要 ``industry``：``refreshed``
+    （有写回）/``skipped``（无可补或无行业产出）/``failed``（取数全败或写回失败）。
     """
     try:
         master = get_security_master(db_path=db_path)
     except Exception as e:  # noqa: BLE001 - 旁路数据不可读不拖垮日批
         logger.warning("行业补抓：主表不可读，本次跳过: %s", e)
         return "failed"
-    missing = [
+    missing_all = [
         code for code, row in master.items() if not str(row.get("industry_l1") or "").strip()
-    ][:_INDUSTRY_REFRESH_LIMIT]
-    if not missing:
+    ]
+    if not missing_all:
         return "skipped"
+    missing = missing_all[:_INDUSTRY_REFRESH_LIMIT]
 
-    mapping: dict[str, str] = {}
+    sw_mapping: dict[str, str] = {}
+    fetch_sw = getattr(client, "fetch_industry_map_sw", None)
+    if fetch_sw is not None:
+        try:
+            sw_mapping = fetch_sw() or {}
+        except Exception as e:  # noqa: BLE001 - 批量源失败回落逐票
+            logger.warning("申万行业映射取数失败，回落逐票: %s", e)
+    if sw_mapping:
+        mapping = {
+            code: value.strip()
+            for code in missing
+            if isinstance(value := sw_mapping.get(code), str) and value.strip()
+        }
+        if not mapping:
+            # 映射可用但缺这些代码：保持空值，不混入另一套分类
+            return "skipped"
+        try:
+            update_security_master_industry(mapping, db_path=db_path)
+        except Exception as e:  # noqa: BLE001 - 写回失败不拖垮日批
+            logger.warning("行业补抓写回失败：本次跳过: %s", e)
+            return "failed"
+        return "refreshed"
+
+    # 批量源整体不可用：回落既有 cninfo 逐票路径
+    mapping = {}
     failures = 0
     for code in missing:
         try:
