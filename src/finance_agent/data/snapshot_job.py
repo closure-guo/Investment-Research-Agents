@@ -122,7 +122,11 @@ def _refresh_missing_industry(client: Any, db_path: str | Path | None) -> str:
         logger.warning("行业补抓：主表不可读，本次跳过: %s", e)
         return "failed"
     missing_all = [
-        code for code, row in master.items() if not str(row.get("industry_l1") or "").strip()
+        code
+        for code, row in master.items()
+        if not str(row.get("industry_l1") or "").strip()
+        and not str(row.get("delist_date") or "").strip()
+        and not code.startswith(("900", "200"))
     ]
     if not missing_all:
         return "skipped"

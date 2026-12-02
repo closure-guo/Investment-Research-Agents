@@ -998,6 +998,35 @@ class TestIndustryRefresh:
         assert get_security_master(db)["600519"]["industry_l1"] is None
         assert client.industry_calls == 0  # 不跨体系补齐
 
+    def test_refresh_pool_excludes_b_share_and_delisted(self, tmp_path):
+        """增量补抓只处理在册 A 股：B 股与已退市代码不进目标池。"""
+        db = tmp_path / "snap.db"
+        upsert_security_master(
+            [
+                {"code": "900901", "name": "沪B", "list_date": "2020-01-02"},
+                {
+                    "code": "600002",
+                    "name": "已退市",
+                    "list_date": "2010-01-02",
+                    "delist_date": "2023-01-02",
+                },
+            ],
+            db_path=db,
+        )
+        client = FakeSnapshotClient(
+            calendar=[_D2],
+            spot=_spot(10.5, 10.0),
+            listing=[{"code": "600519", "name": "贵州茅台", "list_date": "2001-08-27"}],
+            sw_map={"600519": "食品饮料", "900901": "银行", "600002": "房地产"},
+        )
+        out = run_market_snapshot_batch(_D2, client=client, db_path=db)
+
+        assert out["industry"] == "refreshed"
+        master = get_security_master(db)
+        assert master["600519"]["industry_l1"] == "食品饮料"
+        assert master["900901"]["industry_l1"] is None
+        assert master["600002"]["industry_l1"] is None
+
     def test_refresh_sw_failure_falls_back_to_cninfo(self, tmp_path):
         db = tmp_path / "snap.db"
         client = FakeSnapshotClient(
