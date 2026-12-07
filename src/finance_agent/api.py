@@ -3408,24 +3408,59 @@ def _enqueue_pool_analysis(symbol: str, session_id: str) -> bool:
     return True
 
 
+# 派发交付超时后的二次等待窗口（issue #490 延伸）：交付窗被派发前的实时 WebSearch
+# 事件重校验（冷缓存 4~15s/只）打穿时，先给一个宽限窗口取回 prepare 的真实摘要，
+# 取不到才退化为本池当日运行行快照。env 可调（手滑 WARN 回退默认）。
+_DISPATCH_GRACE_DEFAULT_SECONDS = 120.0
+_DISPATCH_GRACE_ENV = "AUTO_POOL_DISPATCH_GRACE_SECONDS"
+
+
+def _resolve_dispatch_grace(grace: float | None) -> float:
+    """宽限窗口秒数：显式参数优先；env 非数值/负数 WARN 回退默认。"""
+    if grace is not None:
+        return max(0.0, float(grace))
+    raw = os.getenv(_DISPATCH_GRACE_ENV)
+    if raw is None:
+        return _DISPATCH_GRACE_DEFAULT_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        _logger.warning(
+            "%s 非法（%r），回退 %s",
+            _DISPATCH_GRACE_ENV,
+            raw,
+            _DISPATCH_GRACE_DEFAULT_SECONDS,
+        )
+        return _DISPATCH_GRACE_DEFAULT_SECONDS
+    if value < 0:
+        _logger.warning("%s<0，回退 %s", _DISPATCH_GRACE_ENV, _DISPATCH_GRACE_DEFAULT_SECONDS)
+        return _DISPATCH_GRACE_DEFAULT_SECONDS
+    return value
+
+
 def submit_pool_analysis_batch(
     *,
     max_symbols: int | None = None,
     pool: str = POOL_MAIN,
     timeout: float = 120.0,
+    grace: float | None = None,
 ) -> dict[str, Any]:
     """调度线程入口：在 uvicorn 主循环上准备并投递自动分析批次。
 
     ``pool`` 指定池档位（``'main'`` 主档 / ``'microcap'`` 小票通道，
     add-microcap-lane-analysis T5），原样透传 ``prepare_pool_analysis_batch``。
 
-    只等待「建会话 + 入队」完成（通常 <1s/标的），不等待分析本身；分析由
-    ``AnalyzeQueue`` 在后台补位执行并复用既有 SSE/journal。
+    只等待「建会话 + 入队」完成，不等待分析本身；分析由 ``AnalyzeQueue`` 在后台
+    补位执行并复用既有 SSE/journal。注意派发前还有一次实时 WebSearch 事件重校验
+    （每只 4~15s，冷缓存），10 只批次的交付实测 40~150s——120s 交付窗会被打穿。
 
     交付等待超时 ≠ 派发失败（issue #490）：prepare 在 ``to_thread`` 里每建好一只
-    就落库（queued），超时只说明「主循环交付结果来不及返回」，行已派发。超时时
-    查当日 ``pool_analysis_runs`` 如实披露已派发行数（``timeout_partial``），
-    不再空手抛出——否则 job 历史是一条空失败、系统实际在跑。
+    就落库（queued），超时只说明「主循环交付结果来不及返回」，行仍在派发。故超时
+    后**先等一个宽限窗口**（``grace``，默认 120s，env
+    ``AUTO_POOL_DISPATCH_GRACE_SECONDS``）取回 prepare 的真实摘要，取不到才退化
+    为当日 ``pool_analysis_runs`` **本池**快照并标 ``dispatch_in_progress``。
+    **不立刻 cancel 协程**——cancel 会丢弃 prepare 摘要，2026-12-04 因此把随后
+    实际派发的 10 只报成 0；同日小票作业的无池过滤快照又把主池 10 只算进自己摘要。
     """
     loop = _MAIN_LOOP
     if loop is None or loop.is_closed():
@@ -3443,29 +3478,54 @@ def submit_pool_analysis_batch(
     try:
         return future.result(timeout=timeout)
     except TimeoutError:
-        future.cancel()  # to_thread 不可中断，尽力而为；结果被丢弃不影响已落库行
-        day = datetime.now().strftime("%Y-%m-%d")
+        pass
+
+    # 超时 ≠ 失败：先给宽限窗口拿真实结果（不 cancel——cancel 只剩超时瞬间的快照）。
+    grace_seconds = _resolve_dispatch_grace(grace)
+    if grace_seconds > 0:
         try:
-            rows = list_pool_analysis_runs(day)
-        except Exception:  # noqa: BLE001 - 披露失败不得把超时升级成崩溃
-            rows = []
-        queued = sum(1 for row in rows if row.get("status") == "queued")
-        _logger.warning(
-            "池分析派发交付超时（%.0fs），已落库 %d 只（queued=%d），分析由 AnalyzeQueue 后台接续",
-            timeout,
-            len(rows),
-            queued,
-        )
-        return {
-            "trade_date": day,
-            "status": "timeout_partial",
-            "dispatched_so_far": len(rows),
-            "queued": queued,
-            "note": (
-                f"等待派发交付超时（{timeout:.0f}s）；已落库 {len(rows)} 只，"
-                "分析由 AnalyzeQueue 后台接续，勿按失败重跑"
-            ),
-        }
+            summary = future.result(timeout=grace_seconds)
+        except TimeoutError:
+            summary = None
+        if summary is not None:
+            summary["delivered_after_timeout"] = True
+            _logger.warning(
+                "池分析派发交付超时（%.0fs）后 %.0fs 内完成：status=%s started=%s；"
+                "摘要按 prepare 真实结果披露",
+                timeout,
+                grace_seconds,
+                summary.get("status"),
+                summary.get("started"),
+            )
+            return summary
+
+    future.cancel()  # to_thread 不可中断，尽力而为；结果被丢弃不影响已落库行
+    day = datetime.now().strftime("%Y-%m-%d")
+    try:
+        rows = list_pool_analysis_runs(day, pool=pool)
+    except Exception:  # noqa: BLE001 - 披露失败不得把超时升级成崩溃
+        rows = []
+    queued = sum(1 for row in rows if row.get("status") == "queued")
+    _logger.warning(
+        "池分析派发交付超时（%.0fs，宽限 %.0fs 内未返回），本池快照已落库 %d 只"
+        "（queued=%d），派发仍在后台继续，分析由 AnalyzeQueue 接续",
+        timeout,
+        grace_seconds,
+        len(rows),
+        queued,
+    )
+    return {
+        "trade_date": day,
+        "status": "timeout_partial",
+        "dispatched_so_far": len(rows),
+        "queued": queued,
+        "dispatch_in_progress": True,
+        "note": (
+            f"等待派发交付超时（{timeout:.0f}s，另补等 {grace_seconds:.0f}s 未取回结果）；"
+            f"本池快照已落库 {len(rows)} 只（queued={queued}），派发仍在后台继续，"
+            "实际数量以 pool_analysis_runs 为准，勿按失败重跑"
+        ),
+    }
 
 
 def submit_report_trigger_batch(

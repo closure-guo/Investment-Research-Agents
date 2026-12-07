@@ -119,11 +119,95 @@ def test_submit_batch_timeout_reports_dispatched_so_far(monkeypatch):
         pool_analysis.record_pool_analysis_run(day, "600150", "sid-600150", "queued")
         pool_analysis.record_pool_analysis_run(day, "600176", "sid-600176", "queued")
 
-        out = api.submit_pool_analysis_batch(timeout=0.1)
+        # grace=0 固定走「回退快照」分支（宽限窗口路径由下一个用例覆盖）
+        out = api.submit_pool_analysis_batch(timeout=0.1, grace=0)
 
         assert out["status"] == "timeout_partial"
         assert out["dispatched_so_far"] == 2
+        assert out["dispatch_in_progress"] is True
         assert "2" in out["note"]
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(2.0)
+        loop.close()
+
+
+def test_submit_batch_returns_prepare_summary_within_grace(monkeypatch):
+    """交付超时后宽限窗口内完成 → 返回 prepare 的真实摘要（不丢结果）。
+
+    2026-12-04 实录：prepare 前有实时 WebSearch 事件重校验，10 只批次 146s 才落下
+    第一行；120s 超时路径当场采样库快照 → 把随后实际派发的 10 只报成 0。宽限窗口
+    用于把「仍在后台跑完的派发」的真实结果取回来（不立刻 cancel 协程）。
+    """
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def _run() -> None:
+        asyncio.set_event_loop(loop)
+        ready.set()
+        loop.run_forever()
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    assert ready.wait(2.0)
+    try:
+        monkeypatch.setattr(api, "_MAIN_LOOP", loop)
+
+        def _late_prepare(**kwargs):  # 晚于 0.1s 交付窗、早于宽限窗口
+            time.sleep(0.5)
+            return {"status": "ok", "started": 3}
+
+        monkeypatch.setattr(api, "prepare_pool_analysis_batch", _late_prepare)
+
+        out = api.submit_pool_analysis_batch(timeout=0.1, grace=2.0)
+
+        assert out["status"] == "ok"
+        assert out["started"] == 3
+        assert out["delivered_after_timeout"] is True
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(2.0)
+        loop.close()
+
+
+def test_timeout_fallback_counts_only_requested_pool(monkeypatch, tmp_path):
+    """回退快照只统计本池当日行（12-04：小票作业的摘要把主池 10 只算成了自己的）。
+
+    主池与小票同日各有一批行，``timeout_partial`` 的 ``dispatched_so_far`` /
+    ``queued`` 必须只含被请求池的行。
+    """
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def _run() -> None:
+        asyncio.set_event_loop(loop)
+        ready.set()
+        loop.run_forever()
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    assert ready.wait(2.0)
+    try:
+        monkeypatch.setattr(api, "_MAIN_LOOP", loop)
+        monkeypatch.setenv("SCREENING_DB_PATH", str(tmp_path / "screening.db"))
+
+        def _never_prepare(**kwargs):  # 超出 timeout + grace，走回退快照
+            time.sleep(2.0)
+            return {"status": "ok"}
+
+        monkeypatch.setattr(api, "prepare_pool_analysis_batch", _never_prepare)
+        day = datetime.now().strftime("%Y-%m-%d")
+        pool_analysis.record_pool_analysis_run(day, "600150", "sid-a", "queued", pool="main")
+        pool_analysis.record_pool_analysis_run(day, "600176", "sid-b", "queued", pool="main")
+        pool_analysis.record_pool_analysis_run(day, "000001", "sid-c", "queued", pool="microcap")
+
+        out = api.submit_pool_analysis_batch(pool="microcap", timeout=0.1, grace=0.1)
+
+        assert out["status"] == "timeout_partial"
+        assert out["dispatched_so_far"] == 1, "回退快照必须按池过滤（主池 2 行不得混入）"
+        assert out["queued"] == 1
+        assert out["dispatch_in_progress"] is True
+        assert "1" in out["note"]
     finally:
         loop.call_soon_threadsafe(loop.stop)
         thread.join(2.0)
