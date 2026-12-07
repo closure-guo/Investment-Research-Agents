@@ -559,6 +559,12 @@ class UsageAccumulator:
     分支（如 4 分析师 fan-out）经 executor 的 ``copy_context`` 把本 contextvar
     传播到 worker 线程，多个分支会**并发**调用同一实例的 ``add``——无锁时
     ``calls`` / token 计数会丢失（读-改-写竞态）。
+
+    **层级记账（parent 链）**：``usage_collector`` 嵌套时，内层累加器把每次
+    ``add`` 同时转发给外层（parent）。内层 = 本层子树真值；外层 = 本层直接事件
+    + 全部嵌套子树。2026-12-07 修复：此前内层「独立记账」遮蔽外层，使 api 快
+    路径（#636）的会话级收集器吃掉 cohort runner 的外层收集器——跑批 token 全
+    NULL、3 只后 budget_unknown 熔断。
     """
 
     calls: int = 0
@@ -568,6 +574,8 @@ class UsageAccumulator:
     # 单次请求 prompt_tokens 峰值（add-composer-stat-pills）：上下文已用控件的分子。
     # 与累计量不同，多次调用取最大值——表示「这个会话曾把窗口用满到什么程度」。
     max_prompt_tokens: int = 0
+    # 外层累加器（嵌套收集器时由 usage_collector 注入；不参与构造/相等/repr）
+    parent: UsageAccumulator | None = field(default=None, repr=False, compare=False)
     # 实例级互斥（并发 fan-out 下保护读-改-写；不参与构造/相等/repr）
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
@@ -582,20 +590,25 @@ class UsageAccumulator:
         prompt+completion 兜底——与 gateway ``_canonical_usage`` 的
         ``int(total or (p + c))`` 逐字同语义。
 
+        **层级转发**：先记本层，再转发 parent（在锁外转发，避免父子锁序问题；
+        转发顺序无关——两层都是累加/取 max）。内层因此既独立成账、又计入外层。
+
         记账是旁路观测：调用点位于只捕 LLM 错误的 try 内且另有 ``except
         Exception`` 兜底，任何记账异常都不得中断业务节点。
         """
         with self._lock:
             self.calls += 1
-            if not isinstance(usage, dict) or not usage:
-                return
-            prompt = _coerce_int(usage.get("prompt_tokens"))
-            completion = _coerce_int(usage.get("completion_tokens"))
-            self.prompt_tokens += prompt
-            self.completion_tokens += completion
-            self.total_tokens += _coerce_int(usage.get("total_tokens")) or (prompt + completion)
-            # 峰值：缺 prompt 键时 prompt=0，max 保持原值（不造数）
-            self.max_prompt_tokens = max(self.max_prompt_tokens, prompt)
+            if isinstance(usage, dict) and usage:
+                prompt = _coerce_int(usage.get("prompt_tokens"))
+                completion = _coerce_int(usage.get("completion_tokens"))
+                self.prompt_tokens += prompt
+                self.completion_tokens += completion
+                self.total_tokens += _coerce_int(usage.get("total_tokens")) or (prompt + completion)
+                # 峰值：缺 prompt 键时 prompt=0，max 保持原值（不造数）
+                self.max_prompt_tokens = max(self.max_prompt_tokens, prompt)
+        parent = self.parent
+        if parent is not None:
+            parent.add(usage)
 
 
 def _coerce_int(value: Any) -> int:
@@ -621,7 +634,10 @@ def usage_collector() -> Iterator[UsageAccumulator]:
             run_pipeline(...)
         record(acc.calls, acc.total_tokens)
 
-    嵌套时内层独立记账（内层退出后外层恢复收集）；退出上下文后事件不再累加。
+    嵌套 = **层级记账**：内层独立计数，并同时转发给外层（外层 = 本层直接事件 +
+    全部嵌套子树）。内层退出后外层继续收集；退出上下文后事件不再累加。
+    （2026-12-07 修复：此前内层事件不计入外层，api 快路径 #636 的内层收集器
+    因此遮住 cohort runner 的外层收集器——跑批 token 全 NULL、3 只后熔断。）
 
     **上下文传播（准确表述）**：累加器经 ``contextvars`` 传递，**凡复制了当前
     上下文的执行流都能看到它**——包括 LangGraph 的并行分支：其 executor 用
@@ -640,7 +656,7 @@ def usage_collector() -> Iterator[UsageAccumulator]:
     另：``TESTING=1`` 时 ``call_llm_streaming`` 走确定性 stub 分支，不产生任何
     ``CanonicalEvent``，故收集结果恒为 0（stub 非真实调用，语义正确）。
     """
-    acc = UsageAccumulator()
+    acc = UsageAccumulator(parent=_usage_acc.get())
     token = _usage_acc.set(acc)
     try:
         yield acc
