@@ -245,6 +245,7 @@ from finance_agent.outcome.track_record.judgment import (  # noqa: E402
 from finance_agent.outcome.track_record.model import (  # noqa: E402
     avoidance_stats,
     count_predictions,
+    direction_win_rate,
     get_active_agent,
     get_latest_metrics,
     get_prediction,
@@ -2497,19 +2498,91 @@ def _track_as_of() -> str:
     return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
 
 
-# add-paper-broker：双曲线损耗标注文案（逐字，前端与接口共用口径）
-_PAPER_CURVE_NOTE = "两条曲线同一批决策同一基准期；差值为执行损耗"
+# update-track-record-executable-caliber（metrics.md §1.25）：三口径净值与拆分标注。
+# 「虚拟结算」= 多空判断力记分卡（long+short，short 按做空记）；赚钱头条改只做多。
+_PAPER_CURVE_NOTE = "同一批决策同一基准期；记分卡与仿真成交的差值为总差（含看空不可执行的口径差）"
+_EXECUTABLE_MIN_TRADING_DAYS = 30
+_EXECUTABLE_NOTE = "只做多可执行口径：仅 long 观点（回避/看空不产生仓位），基期为首盯市日"
+_GAP_SPLIT_NOTE = "口径差 = 多空记分卡 − 只做多（看空不可执行）；真实执行差 = 仿真成交 − 只做多"
 
 
-def _paper_overview_block(as_of: str) -> dict[str, Any] | None:
-    """paper 仿真净值块：既有 equity_curve（虚拟结算）与 paper_equity 共同日期对齐。
+def _executable_overview_block(as_of: str) -> dict[str, Any] | None:
+    """只做多可执行净值块（仅 long 方向；按需从 daily_marks 计算，不落表）。
+
+    样本 < ``_EXECUTABLE_MIN_TRADING_DAYS`` 时 ``sufficient_for_metrics=false``——
+    调用方不得据短样本产出年化/夏普推论（§1.25）。
+    """
+    from finance_agent.outcome.track_record.metrics import build_long_only_nav_points
+
+    points = [p for p in build_long_only_nav_points() if str(p["date"]) <= as_of]
+    if not points:
+        return None
+    first, last = points[0], points[-1]
+    days = len(points)
+    return {
+        "series": points,
+        "first_date": first["date"],
+        "last_date": last["date"],
+        "trading_days": days,
+        "period_return_pct": round((last["agent_nav"] / first["agent_nav"] - 1.0) * 100.0, 2),
+        "sufficient_for_metrics": days >= _EXECUTABLE_MIN_TRADING_DAYS,
+        "note": _EXECUTABLE_NOTE,
+    }
+
+
+def _gap_split_block(
+    virtual: dict[str, float],
+    long_only: dict[str, float],
+    paper: dict[str, float],
+    as_of: str,
+) -> dict[str, Any] | None:
+    """三口径共同窗口对齐序列 + 拆分读数（均按窗口首日归一；gap 字段 1 位小数）。"""
+    dates = sorted(d for d in long_only if d in virtual and d in paper and d <= as_of)
+    if len(dates) < 2:
+        return None
+    base = dates[0]
+    v0, l0, p0 = virtual[base], long_only[base], paper[base]
+    if not v0 or not l0 or not p0:
+        return None
+    series = [
+        {
+            "date": d,
+            "virtual_equity": round(virtual[d] / v0, 4),
+            "long_only_equity": round(long_only[d] / l0, 4),
+            "paper_equity": round(paper[d] / p0, 4),
+        }
+        for d in dates
+    ]
+    last = series[-1]
+    virtual_pct = (last["virtual_equity"] - 1.0) * 100.0
+    long_only_pct = (last["long_only_equity"] - 1.0) * 100.0
+    paper_pct = (last["paper_equity"] - 1.0) * 100.0
+    return {
+        "window_start": base,
+        "window_end": dates[-1],
+        "series": series,
+        "virtual_pct": round(virtual_pct, 2),
+        "long_only_pct": round(long_only_pct, 2),
+        "paper_pct": round(paper_pct, 2),
+        "caliber_gap_pct": round(virtual_pct - long_only_pct, 1),
+        "execution_gap_pct": round(paper_pct - long_only_pct, 1),
+        "total_gap_pct": round(virtual_pct - paper_pct, 1),
+        "note": _GAP_SPLIT_NOTE,
+    }
+
+
+def _paper_overview_block(
+    as_of: str, long_only: dict[str, float] | None = None
+) -> dict[str, Any] | None:
+    """paper 仿真净值块：equity_curve（多空记分卡）与 paper_equity 共同日期对齐。
 
     对齐规则（计划 B3）：仅共同日期；两序列都只取 ``≤ as_of`` 的行（基期只向
     过去回退的防前视纪律对两条曲线同样适用）。paper_equity 是绝对权益（cash +
     持仓市值），虚拟序列是归一净值——按共同基期把 paper 缩放到虚拟净值同一
     标尺（基期两线重合），差值才可比；``loss_pct`` = 最新共同日
-    ``(paper/virtual − 1) × 100`` 保留 1 位。无 paper 数据或无可对齐日期 → None
-    （前端隐藏系列）。
+    ``(paper/virtual − 1) × 100`` 保留 1 位（**总差**，含口径差）。
+    ``long_only``（日期→只做多净值）存在时追加 ``gap_split``（三口径共同窗口，
+    口径差/真实执行差/总差）；无 paper 数据或无可对齐日期 → None（前端隐藏系列）。
     """
     from finance_agent.execution.store import list_paper_equity
 
@@ -2521,10 +2594,11 @@ def _paper_overview_block(as_of: str) -> dict[str, Any] | None:
         for r in list_equity_curve()
         if str(r["curve_date"]) <= as_of and r["agent_nav"]
     }
+    paper_map = {
+        str(r["trade_date"]): float(r["equity"]) for r in paper_rows if float(r["equity"]) != 0.0
+    }
     aligned = [
-        (str(r["trade_date"]), virtual[str(r["trade_date"])], float(r["equity"]))
-        for r in paper_rows
-        if str(r["trade_date"]) in virtual and float(r["equity"]) != 0.0
+        (date, virtual[date], paper_map[date]) for date in sorted(paper_map) if date in virtual
     ]
     if not aligned:
         return None
@@ -2544,6 +2618,9 @@ def _paper_overview_block(as_of: str) -> dict[str, Any] | None:
         "loss_pct": loss_pct,
         "base_date": base_date,
         "note": _PAPER_CURVE_NOTE,
+        "gap_split": (
+            _gap_split_block(virtual, long_only, paper_map, as_of) if long_only else None
+        ),
     }
 
 
@@ -2593,6 +2670,11 @@ async def track_record_overview(
         "beta": metrics.get("beta") if metrics else None,
         "jensen_alpha": metrics.get("jensen_alpha") if metrics else None,
         "as_of": latest_curve_date,
+        # update-track-record-executable-caliber：本块口径 = long+short 记分卡
+        # （short 按做空记），SHALL NOT 被表述为赚钱能力（§1.25）。
+        "caliber": "long_short_scorecard",
+        "caliber_label": "多空判断力记分卡",
+        "includes_short": True,
     }
     # update-outcome-band-volatility-scaled（2026-11-28 拍板）：连续超额主读数 +
     # 同窗随机基准对照 + 波动率自适应带宽披露。三者均为只读观测，不改变判定状态机；
@@ -2609,6 +2691,12 @@ async def track_record_overview(
         "distinct_symbols": stats["distinct_symbols"],
         "population": "long/short 日主已判定（resolved_win/loss/neutral）",
     }
+    # update-track-record-executable-caliber：只做多可执行口径先算（paper 的
+    # gap_split 需要它的日期→净值序列）。
+    executable = await asyncio.to_thread(_executable_overview_block, as_of)
+    long_only_map = {
+        str(p["date"]): float(p["agent_nav"]) for p in (executable or {}).get("series", [])
+    }
     return {
         **stats,
         "source_type": source,
@@ -2617,8 +2705,11 @@ async def track_record_overview(
         "disclaimer": _DISCLAIMER,
         "win_rate": None if insufficient else stats["win_rate"],
         "portfolio": portfolio,
-        # add-paper-broker（B3）：虚拟 vs 仿真双曲线（共同日期对齐 + 执行损耗）
-        "paper": await asyncio.to_thread(_paper_overview_block, as_of),
+        # 只做多可执行净值（赚钱口径）+ 方向分拆胜率（判断力口径，§1.25）
+        "executable": executable,
+        "win_rate_by_direction": await asyncio.to_thread(direction_win_rate, source, None, version),
+        # 三口径净值：记分卡 vs 仿真成交 + 共同窗口拆分（口径差 / 真实执行差 / 总差）
+        "paper": await asyncio.to_thread(_paper_overview_block, as_of, long_only_map or None),
         # update-outcome-band-volatility-scaled：连续超额 / 同窗随机基准 / 带宽口径
         "continuous": continuous,
         "baseline": baseline,

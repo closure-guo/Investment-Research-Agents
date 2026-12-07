@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { TrackRecordPage } from '../pages/trackRecord/TrackRecordPage'
 
-// add-paper-broker Task 3（B4）：战绩页「虚拟结算 vs 仿真成交」双曲线 + 执行损耗标注。
+// add-paper-broker Task 3（B4）→ update-track-record-executable-caliber：
+// 战绩页「多空判断力记分卡 vs 仿真成交」曲线 + 总差标注（含口径差）。
 // fetch 全量 mock（页面并行拉 overview/equity-curve/segments/predictions/current/
 // index-compare）；ECharts 需 canvas，jsdom 不支持 → stub 并捕获 option（既有先例）。
 
@@ -20,7 +21,7 @@ vi.mock('echarts-for-react', () => ({
 }))
 
 // 后端 overview.paper 块形状（api.py _paper_overview_block；spec 场景数值：
-// 虚拟 1.043 / 仿真 1.031 → 执行损耗 -1.2%）
+// 记分卡 1.043 / 仿真 1.031 → 总差 -1.2%）
 const PAPER = {
   series: [
     { date: '2026-09-01', virtual_equity: 1.0, paper_equity: 1.0 },
@@ -28,7 +29,7 @@ const PAPER = {
   ],
   loss_pct: -1.2,
   base_date: '2026-09-01',
-  note: '两条曲线同一批决策同一基准期；差值为执行损耗',
+  note: '同一批决策同一基准期；记分卡与仿真成交的差值为总差（含看空不可执行的口径差）',
 }
 
 const CURVE = [
@@ -74,7 +75,7 @@ function lastChartOption() {
   }
 }
 
-describe('战绩页双曲线与执行损耗（add-paper-broker Task 3）', () => {
+describe('战绩页三口径与总差（update-track-record-executable-caliber）', () => {
   beforeEach(() => {
     capturedOptions.length = 0
     localStorage.clear()
@@ -86,26 +87,29 @@ describe('战绩页双曲线与执行损耗（add-paper-broker Task 3）', () =>
     vi.restoreAllMocks()
   })
 
-  it('paper 块存在：两条序列 + 图例「虚拟结算」「仿真成交」+ 损耗标注「执行损耗: -1.2%」', async () => {
+  it('paper 块存在：两条序列 + 图例「多空判断力记分卡」「仿真成交」+ 总差标注「总差（含口径差）: -1.2%」', async () => {
     mockFetch(PAPER)
     render(<TrackRecordPage onBack={vi.fn()} />)
     await screen.findByTestId('track-record-curve')
 
     // 曲线数据：两序列按共同日期对齐（起点归一 1.0，基期两线重合）
     const opt = lastChartOption()
-    expect(opt.series.map(s => s.name)).toEqual(['虚拟结算', '仿真成交'])
+    expect(opt.series.map(s => s.name)).toEqual(['多空判断力记分卡', '仿真成交'])
     expect(opt.xAxis.data).toEqual(['2026-09-01', '2026-09-30'])
     expect(opt.series[0].data).toEqual([1.0, 1.043])
     expect(opt.series[1].data).toEqual([1.0, 1.031])
 
     // DOM 图例（ECharts 图例画在 canvas 内，此处为可断言的 DOM 图例区）
     const legend = screen.getByTestId('curve-legend')
-    expect(within(legend).getByTestId('legend-virtual')).toHaveTextContent('虚拟结算')
+    expect(within(legend).getByTestId('legend-virtual')).toHaveTextContent('多空判断力记分卡')
     expect(within(legend).getByTestId('legend-paper')).toHaveTextContent('仿真成交')
-    // spec 场景：1.043/1.031 → 执行损耗 -1.2%（1 位小数）
-    expect(within(legend).getByTestId('exec-loss')).toHaveTextContent('执行损耗: -1.2%')
+    // spec 场景：1.043/1.031 → 总差 -1.2%（1 位小数）；SHALL NOT 再称「执行损耗」
+    expect(within(legend).getByTestId('exec-loss')).toHaveTextContent('总差（含口径差）: -1.2%')
+    expect(within(legend).getByTestId('exec-loss')).not.toHaveTextContent('执行损耗')
     // 口径说明文本（接口 note 透传）
-    expect(within(legend).getByTestId('paper-note')).toHaveTextContent('两条曲线同一批决策同一基准期')
+    expect(within(legend).getByTestId('paper-note')).toHaveTextContent(
+      '差值为总差（含看空不可执行的口径差）',
+    )
   })
 
   it('paper: null → 单曲线渲染不报错，无损耗标注', async () => {
