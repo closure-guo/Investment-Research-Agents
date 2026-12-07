@@ -724,7 +724,9 @@ def test_overview_paper_block_aligns_common_dates(monkeypatch, tmp_path):
     assert paper["series"][1]["paper_equity"] == pytest.approx(1.031)  # 1,031,000/1,000,000
     assert paper["loss_pct"] == -1.2  # (1.031/1.043 − 1) × 100 = −1.1505 → 保留 1 位
     assert paper["base_date"] == "2026-09-01"
-    assert paper["note"] == "两条曲线同一批决策同一基准期；差值为执行损耗"
+    assert paper["note"] == (
+        "同一批决策同一基准期；记分卡与仿真成交的差值为总差（含看空不可执行的口径差）"
+    )
 
 
 def test_overview_paper_null_without_paper_data(monkeypatch, tmp_path):

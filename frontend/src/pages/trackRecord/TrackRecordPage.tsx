@@ -77,6 +77,23 @@ function pct(value: number | null, digits = 1) {
   return value === null ? '—' : `${(value * 100).toFixed(digits)}%`
 }
 
+// update-track-record-executable-caliber：只做多区间收益（已是 %，2 位）与
+// 拆分读数（pp，1 位）；方向分拆胜率（样本不足如实标注）
+function signedPct(value: number) {
+  return `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
+}
+
+function signedPp(value: number) {
+  return `${value > 0 ? '+' : ''}${value.toFixed(1)}pp`
+}
+
+function fmtDirection(d: { wins: number; losses: number; win_rate: number | null }) {
+  const settled = d.wins + d.losses
+  return d.win_rate === null
+    ? `${d.wins}/${settled}（样本不足）`
+    : `${d.wins}/${settled}（${(d.win_rate * 100).toFixed(1)}%）`
+}
+
 // 风险分 → 展示色（stage-b：分数越高风险越高）
 function riskColor(score: number | null) {
   if (score === null) return ''
@@ -313,6 +330,23 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
   const paperDates = paper !== null ? paper.series.map(p => p.date) : []
   const benchmarkByDate = new Map((curve ?? []).map(p => [p.date, p.benchmark_nav]))
   const lossText = paper !== null ? `${paper.loss_pct > 0 ? '+' : ''}${paper.loss_pct.toFixed(1)}%` : null
+  // update-track-record-executable-caliber：只做多可执行口径（赚钱头条）与
+  // 三口径共同窗口拆分（口径差 / 真实执行差 / 总差）——数据全部来自后端，
+  // 前端不重算不插值；旧后端缺省时整块不渲染
+  const executable = overview?.executable ?? null
+  const gapSplit = paper?.gap_split ?? null
+  const splitChartOption = gapSplit !== null ? {
+    color: [cssVar('--chart-emerald', '#3E9E6B'), cssVar('--chart-sky', '#228EBF'), cssVar('--chart-amber', '#CBB54C')],
+    tooltip: { trigger: 'axis' as const, valueFormatter: (v: unknown) => (typeof v === 'number' ? v.toFixed(4) : String(v)) },
+    grid: { left: 48, right: 16, top: 24, bottom: 28 },
+    xAxis: { type: 'category' as const, data: gapSplit.series.map(p => p.date), axisLabel: { fontSize: 10 } },
+    yAxis: { type: 'value' as const, axisLabel: { fontSize: 10 } },
+    series: [
+      { name: '只做多可执行', type: 'line' as const, data: gapSplit.series.map(p => p.long_only_equity), showSymbol: false, connectNulls: false },
+      { name: '多空判断力记分卡', type: 'line' as const, data: gapSplit.series.map(p => p.virtual_equity), showSymbol: false, connectNulls: false },
+      { name: '仿真成交', type: 'line' as const, data: gapSplit.series.map(p => p.paper_equity), showSymbol: false, connectNulls: false },
+    ],
+  } : null
 
   const chartOption = {
     color: [cssVar('--chart-sky', '#228EBF'), cssVar('--chart-amber', '#CBB54C')],
@@ -327,7 +361,7 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
     series: paper !== null
       ? [
           {
-            name: '虚拟结算',
+            name: '多空判断力记分卡',
             type: 'line' as const,
             data: paper.series.map(p => p.virtual_equity),
             showSymbol: false,
@@ -418,10 +452,17 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
               <div className="text-2xl font-semibold" style={{ color: 'var(--text-default)' }}>{overview.total}</div>
             </div>
             <div className="rounded-xl p-4" style={{ background: 'var(--bg-overlay-l1)' }}>
-              <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>胜率（已结算）</div>
+              <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>胜率（已结算 · 多空判断力）</div>
               <div className="text-2xl font-semibold" style={{ color: 'var(--text-default)' }}>
                 {showWinRate ? `${(overview.win_rate! * 100).toFixed(1)}%` : '—'}
               </div>
+              {/* 方向分拆（update-track-record-executable-caliber）：合并胜率含看空，
+                  判断力口径；赚钱口径看下方「可落袋口径（只做多）」。 */}
+              {overview.win_rate_by_direction && (
+                <div className="text-[10px] mt-1" data-testid="win-rate-by-direction" style={{ color: 'var(--text-tertiary)' }}>
+                  看多 {fmtDirection(overview.win_rate_by_direction.long)} · 看空 {fmtDirection(overview.win_rate_by_direction.short)}
+                </div>
+              )}
             </div>
             {/* 回避正确率（Δ2 披露）：门槛真源在后端——GET /track-record/overview 在
                 settled < MIN_SETTLED_FOR_WINRATE 时把 avoidance_rate 置 null（见
@@ -535,7 +576,12 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
           {/* 组合风险指标（add-track-record-stage-b：P4 收益与风险成对） */}
           <div data-testid="track-record-risk" className="rounded-xl p-4 mb-6" style={{ background: 'var(--bg-overlay-l1)' }}>
             <div className="flex items-center justify-between mb-3">
-              <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>组合风险指标 <span className="ml-1 text-[10px]">年化/波动/夏普/最大回撤/风险分/β/α</span></div>
+              <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>组合风险指标 <span className="ml-1 text-[10px]">年化/波动/夏普/最大回撤/风险分/β/α</span>
+                {/* update-track-record-executable-caliber：本块口径 = 多空记分卡（含看空） */}
+                {portfolio?.caliber_label && (
+                  <span className="ml-1 text-[10px]" data-testid="portfolio-caliber">（{portfolio.caliber_label}口径：含看空，不可直接落袋）</span>
+                )}
+              </div>
               {portfolio?.as_of && (
                 <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>快照截至 {portfolio.as_of}</div>
               )}
@@ -639,24 +685,63 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
             <div className="rounded-xl p-4 mb-6" style={{ background: 'var(--bg-overlay-l1)' }} data-testid="track-record-curve">
               <div className="text-xs mb-2" style={{ color: 'var(--text-tertiary)' }}>
                 {paper !== null
-                  ? '虚拟结算 vs 仿真成交（同一批决策、同一基准期）'
+                  ? '多空判断力记分卡 vs 仿真成交（同一批决策、同一基准期）'
                   : showBenchmark ? '组合净值 vs 沪深300（起点归一 1.0）' : '组合净值（起点归一 1.0）'}
               </div>
               {paper !== null && (
                 <div data-testid="curve-legend" className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>
                   <span data-testid="legend-virtual" className="inline-flex items-center gap-1">
                     <i aria-hidden="true" className="inline-block h-2 w-2 rounded-full" style={{ background: cssVar('--chart-sky', '#228EBF') }} />
-                    虚拟结算
+                    多空判断力记分卡
                   </span>
                   <span data-testid="legend-paper" className="inline-flex items-center gap-1">
                     <i aria-hidden="true" className="inline-block h-2 w-2 rounded-full" style={{ background: cssVar('--chart-amber', '#CBB54C') }} />
                     仿真成交
                   </span>
-                  <span data-testid="exec-loss" style={{ color: 'var(--status-warning-default)' }}>执行损耗: {lossText}</span>
+                  <span data-testid="exec-loss" style={{ color: 'var(--status-warning-default)' }}>总差（含口径差）: {lossText}</span>
                   <span data-testid="paper-note">{paper.note}</span>
                 </div>
               )}
               <ReactECharts option={chartOption} style={{ height: 240 }} notMerge />
+            </div>
+          )}
+
+          {/* 可落袋口径（update-track-record-executable-caliber，metrics.md §1.25）：
+              只做多可执行净值——仅 long 观点产生仓位，回避/看空不计；样本 <30 交易日
+              不做年化推论。gap_split = 三口径共同窗口拆分（口径差 / 真实执行差 / 总差），
+              数据全部来自后端，前端不重算不插值；旧后端缺省时整块不渲染。 */}
+          {executable !== null && (
+            <div className="rounded-xl p-4 mb-6" style={{ background: 'var(--bg-overlay-l1)' }} data-testid="track-record-executable">
+              <div className="flex flex-wrap items-baseline justify-between gap-1 mb-2">
+                <div className="text-sm font-medium">可落袋口径（只做多）</div>
+                <div className="text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{executable.note}</div>
+              </div>
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-2">
+                <span className="text-2xl font-semibold" data-testid="executable-return" style={{ color: 'var(--text-default)' }}>
+                  {signedPct(executable.period_return_pct)}
+                </span>
+                <span className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                  {executable.first_date} ~ {executable.last_date} · {executable.trading_days} 个交易日
+                </span>
+                {!executable.sufficient_for_metrics && (
+                  <span className="text-xs" data-testid="executable-sample-caveat" style={{ color: 'var(--status-warning-default)' }}>
+                    样本 {executable.trading_days} 个交易日（&lt;30），不做年化推论
+                  </span>
+                )}
+              </div>
+              {gapSplit !== null && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mb-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  <span data-testid="caliber-gap">口径差（记分卡−只做多）: {signedPp(gapSplit.caliber_gap_pct)}</span>
+                  <span data-testid="execution-gap">真实执行差（仿真−只做多）: {signedPp(gapSplit.execution_gap_pct)}</span>
+                  <span data-testid="total-gap">总差（记分卡−仿真）: {signedPp(gapSplit.total_gap_pct)}</span>
+                  <span style={{ color: 'var(--text-tertiary)' }}>{gapSplit.window_start} ~ {gapSplit.window_end}</span>
+                </div>
+              )}
+              {splitChartOption !== null && (
+                <div data-testid="caliber-split-chart">
+                  <ReactECharts option={splitChartOption} style={{ height: 200 }} notMerge />
+                </div>
+              )}
             </div>
           )}
 

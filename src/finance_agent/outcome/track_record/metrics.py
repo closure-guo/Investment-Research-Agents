@@ -376,6 +376,41 @@ def build_equity_curve_points(
     ).nav_points
 
 
+def build_long_only_nav_points(db_path: Any = None) -> list[dict[str, Any]]:
+    """只做多可执行净值序列（仅 long 方向；回避/看空不产生仓位）。
+
+    口径（metrics.md §1.25）：人口 = ``direction='long'`` 的日主观点（排除
+    ``neutral`` 与 ``duplicate_of_day``）；沿用 §1.12 组合聚合——标的去重、
+    当日同标的收益先平均、1/M 等权、首盯市日贡献 0（现金口径）、入场参考价
+    不参与。首盯市日归一 1.0。按需从 ``daily_marks`` 计算，不落表、不改
+    ``equity_curve`` 持久化口径（后者仍是多空判断力记分卡）。
+    """
+    from finance_agent.outcome.track_record.model import (
+        duplicate_prediction_ids,
+        list_daily_marks,
+        prediction_ids_by_direction,
+        prediction_symbols,
+    )
+
+    marks = list_daily_marks(db_path=db_path)
+    excl = (
+        prediction_ids_by_direction("neutral", db_path=db_path)
+        | prediction_ids_by_direction("short", db_path=db_path)
+        | duplicate_prediction_ids(db_path=db_path)
+    )
+    rets = daily_portfolio_returns(
+        marks,
+        exclude_prediction_ids=excl,
+        symbol_by_prediction=prediction_symbols(db_path=db_path),
+    )
+    nav = 1.0
+    points: list[dict[str, Any]] = []
+    for d in sorted(rets):
+        nav *= 1.0 + rets[d]
+        points.append({"date": d, "agent_nav": round(nav, 6)})
+    return points
+
+
 def compute_metrics_snapshot(
     db_path: Any = None,
     calendar_dates: list[str] | None = None,

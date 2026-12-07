@@ -521,6 +521,11 @@ export interface TrackRecordPortfolio {
   // β 市场敞口 / Jensen α 年化超额（add-portfolio-beta-alpha）
   beta: number | null
   jensen_alpha: number | null
+  // update-track-record-executable-caliber：本块口径标注 = long+short 记分卡
+  // （含看空，不可直接落袋；赚钱口径看 executable）
+  caliber?: string
+  caliber_label?: string
+  includes_short?: boolean
 }
 
 // neutral 回避正确率读数（avoidance_stats() 形状：win/(win+loss) 口径，settled 为分母）
@@ -532,19 +537,70 @@ export interface TrackRecordAvoidance {
   avoidance_rate: number | null
 }
 
-// 虚拟 vs 仿真双曲线块（add-paper-broker B3：overview.paper；无数据时后端返回 null）
+// 三口径净值块（add-paper-broker B3 → update-track-record-executable-caliber）：
+// overview.paper；无数据时后端返回 null
 export interface TrackRecordPaperPoint {
   date: string
   virtual_equity: number
   paper_equity: number
 }
 
+// 三口径共同窗口的对齐点（均按窗口首日归一；update-track-record-executable-caliber）
+export interface TrackRecordGapSplitPoint {
+  date: string
+  virtual_equity: number
+  long_only_equity: number
+  paper_equity: number
+}
+
+export interface TrackRecordGapSplit {
+  window_start: string
+  window_end: string
+  series: TrackRecordGapSplitPoint[]
+  virtual_pct: number
+  long_only_pct: number
+  paper_pct: number
+  // 口径差 = 记分卡 − 只做多；真实执行差 = 仿真 − 只做多；总差 = 记分卡 − 仿真（pp，1 位）
+  caliber_gap_pct: number
+  execution_gap_pct: number
+  total_gap_pct: number
+  note: string
+}
+
 export interface TrackRecordPaper {
   series: TrackRecordPaperPoint[]
-  // 最新共同日 (paper/virtual − 1) × 100，后端已保留 1 位小数
+  // 最新共同日 (paper/virtual − 1) × 100，后端已保留 1 位小数（总差，含口径差）
   loss_pct: number
   base_date: string
   note: string
+  // 只做多序列存在时给出三口径拆分；否则 null/缺省
+  gap_split?: TrackRecordGapSplit | null
+}
+
+// 只做多可执行净值块（metrics.md §1.25）：仅 long 观点，基期为首盯市日
+export interface TrackRecordExecutablePoint {
+  date: string
+  agent_nav: number
+}
+
+export interface TrackRecordExecutable {
+  series: TrackRecordExecutablePoint[]
+  first_date: string
+  last_date: string
+  trading_days: number
+  period_return_pct: number
+  // 交易日数 < 30 → false（不产出年化/夏普推论）
+  sufficient_for_metrics: boolean
+  note: string
+}
+
+// 方向分拆胜率（metrics.md §1.25；settled < 10 → win_rate null）
+export interface TrackRecordDirectionStat {
+  wins: number
+  losses: number
+  settled: number
+  win_rate: number | null
+  avg_excess: number | null
 }
 
 // 连续超额读数族（update-outcome-band-volatility-scaled，2026-11-28 拍板）：
@@ -608,6 +664,10 @@ export interface TrackRecordOverview {
   // add-paper-broker（B3）：虚拟 vs 仿真双曲线块；null = 无 paper 数据（隐藏系列）。
   // 可选以容忍旧后端（缺省视同 null，不伪造第二条曲线）
   paper?: TrackRecordPaper | null
+  // update-track-record-executable-caliber：只做多可执行口径（赚钱头条）与方向分拆胜率。
+  // 可选以容忍旧后端（缺省时整块不渲染，绝不伪造读数）
+  executable?: TrackRecordExecutable | null
+  win_rate_by_direction?: { long: TrackRecordDirectionStat; short: TrackRecordDirectionStat }
   // update-outcome-band-volatility-scaled：连续超额 / 同窗随机基准 / 带宽口径。
   // 可选以容忍旧后端（缺省时整行不渲染，不伪造读数）
   continuous?: TrackRecordContinuous

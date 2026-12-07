@@ -1435,6 +1435,63 @@ def prediction_stats(
         conn.close()
 
 
+def direction_win_rate(
+    source_type: str | None = None,
+    db_path: str | Path | None = None,
+    version_seq: int | None = None,
+    horizon_days: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """按方向分拆的胜率（long / short 各自）；合并 ``win_rate`` 口径不变（§1.25）。
+
+    方向 settled < ``readout.MIN_SETTLED_FOR_WINRATE`` → 该方向 ``win_rate=None``
+    （只披露样本量，不报噪声读数，门槛与合并胜率同源）。``avg_excess`` 人口 =
+    该方向 resolved 三态的 ``excess_return``（与 ``prediction_stats`` 同口径）。
+    ``duplicate_of_day`` / ``neutral`` / ``unresolvable`` 状态非 resolved_win/loss，
+    天然不进分子分母。
+    """
+    from finance_agent.outcome.track_record.readout import MIN_SETTLED_FOR_WINRATE
+
+    cond = ""
+    params: list[Any] = []
+    if source_type:
+        cond += " AND source_type=?"
+        params.append(source_type)
+    if version_seq is not None:
+        cond += " AND version_seq=?"
+        params.append(version_seq)
+    if horizon_days is not None:
+        cond += " AND horizon_days=?"
+        params.append(horizon_days)
+    out: dict[str, dict[str, Any]] = {}
+    conn = _connect(db_path)
+    try:
+        for direction in ("long", "short"):
+            row = conn.execute(
+                "SELECT "
+                "COALESCE(SUM(status='resolved_win'), 0), "
+                "COALESCE(SUM(status='resolved_loss'), 0), "
+                "AVG(CASE WHEN status IN ('resolved_win','resolved_loss','resolved_neutral') "
+                "    THEN excess_return END) "
+                "FROM predictions WHERE direction=?" + cond,  # noqa: S608 -- 固定字面量+值参数化
+                [direction, *params],
+            ).fetchone()
+            wins = int(row[0] or 0)
+            losses = int(row[1] or 0)
+            settled = wins + losses
+            out[direction] = {
+                "wins": wins,
+                "losses": losses,
+                "settled": settled,
+                "win_rate": (
+                    round(wins / settled, 4) if settled >= MIN_SETTLED_FOR_WINRATE else None
+                ),
+                "avg_excess": round(float(row[2]), 4) if row[2] is not None else None,
+            }
+        return out
+    finally:
+        conn.close()
+
+
 def avoidance_stats(
     source_type: str | None = None,
     db_path: str | Path | None = None,
