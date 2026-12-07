@@ -488,6 +488,47 @@ def test_real_graph_runner_path_writes_row(tmp_path, monkeypatch):
     assert row["tokens_total"] is None
 
 
+class _FakeGraphWithUsage:
+    """假图：像真实管线一样向**当前上下文**的收集器汇入一次 usage。
+
+    #636 之后 ``api._run_graph_streaming`` 在生成器内自带收集器（内层），
+    本假图在 ``stream`` 内取到的正是内层——生产嵌套组合的忠实最小复现。
+    """
+
+    def stream(self, state, config=None, stream_mode=None):  # noqa: ARG002
+        from finance_agent.nodes import _llm_utils
+
+        acc = _llm_utils._usage_acc.get()
+        assert acc is not None, "api 快路径必须在生成器内激活收集器（#636）"
+        acc.add({"prompt_tokens": 100, "completion_tokens": 40, "total_tokens": 140})
+        yield ("updates", {"report_writer": {"final_report": "# 报告\n\n正文内容"}})
+
+
+def test_real_graph_runner_records_usage_through_nested_collector(tmp_path, monkeypatch):
+    """真实 _run_graph_streaming 在 runner 外层收集器内运行时，真值必须到达 cohort 行。
+
+    回归（2026-11-30 起）：内层收集器遮蔽外层 → 每天前 3 只 success 全记 NULL
+    token，随后 budget_unknown 熔断、当日其余 7 只被跳过。
+    """
+    from unittest.mock import patch
+
+    monkeypatch.setattr("finance_agent.outcome.cohort.runner._live_trace_id", lambda: None)
+    db = tmp_path / "c.db"
+    universe = _universe_file(tmp_path, ["600519"])
+
+    with patch("finance_agent.api.graph", _FakeGraphWithUsage()):
+        result = run_cohort_batch(trade_date=_DAY, universe_path=universe, db_path=db, enabled=True)
+
+    assert result["success"] == 1
+    row = _rows(db)[0]
+    assert row["llm_calls"] == 1
+    assert (row["tokens_prompt"], row["tokens_completion"], row["tokens_total"]) == (
+        100,
+        40,
+        140,
+    )
+
+
 # ── Δ3T4 审查路由：I1/I2/I3/I4/M1/M2/M3 ────────────────────────────────────
 
 

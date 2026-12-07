@@ -255,8 +255,13 @@ class TestCollectionInsideStreaming:
         assert snapshot == (1, 4, 6, 10)
         assert (acc.calls, acc.total_tokens) == (1, 10), "退出上下文后不得再累加"
 
-    def test_nested_collectors_are_isolated(self):
-        """嵌套时内层独立记账；内层退出后外层恢复收集。"""
+    def test_nested_collectors_chain_to_outer(self):
+        """嵌套 = 层级记账：内层独立计数，同时**计入外层**（外层 = 本层 + 嵌套子树）。
+
+        2026-12-07 回归修复：旧的「内层独立、外层不记」语义让 api 快路径
+        （#636）在生成器内激活的内层收集器遮住了 cohort runner 的外层收集器——
+        跑批每天把 token 记成 NULL，3 只后 budget_unknown 熔断。
+        """
         from finance_agent.nodes._llm_utils import call_llm_streaming, usage_collector
 
         stream = _fake_stream(
@@ -270,8 +275,25 @@ class TestCollectionInsideStreaming:
 
         assert inner.calls == 1
         assert inner.total_tokens == 2
-        assert outer.calls == 2, "内层事件不得计入外层"
-        assert outer.total_tokens == 4
+        assert outer.calls == 3, "内层事件必须同时计入外层（层级记账）"
+        assert outer.total_tokens == 6
+
+    def test_nested_chain_propagates_max_prompt_tokens(self):
+        """链式传播同样覆盖上下文峰值（外层看到子树的单次最大 prompt）。"""
+        from finance_agent.nodes._llm_utils import call_llm_streaming, usage_collector
+
+        stream = _fake_stream(
+            _finished({"prompt_tokens": 900, "completion_tokens": 50, "total_tokens": 950})
+        )
+        with (
+            patch(_STREAM, side_effect=stream),
+            usage_collector() as outer,
+            usage_collector() as inner,
+        ):
+            call_llm_streaming("inner", node_name="trader")
+
+        assert inner.max_prompt_tokens == 900
+        assert outer.max_prompt_tokens == 900
 
     def test_retry_attempts_each_counted(self):
         """retryable 错误重试：两次实际请求各有一个 finished → 各计一次（真值，非估算）。"""
