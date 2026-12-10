@@ -26,7 +26,9 @@ from finance_agent.screening.store import (
     days_in_top_recent,
     eligible_for_selection,
     init_screening_db,
+    list_forward_scorecard,
     list_l2_candidates,
+    list_score_distribution,
     list_screening_removals,
     list_triage_decisions,
     record_l2_candidates,
@@ -36,6 +38,7 @@ from finance_agent.screening.store import (
     record_triage_decisions,
     reset_screening_db,
     rewrite_day_l2_board,
+    upsert_forward_scorecard,
 )
 
 # 交易日序列（含跨周末：10-09 周五 → 10-12 周一，10-10/11 周末无行）
@@ -372,6 +375,42 @@ def test_reset_screening_db_clears_removals(tmp_path) -> None:
 
     assert removed["screening_removals"] == 1
     assert list_screening_removals(db_path=db) == []
+
+
+def test_reset_screening_db_clears_forward_tables(tmp_path) -> None:
+    """E2E reset 覆盖面（add-l2-forward-scorecard）：分布与记账两表一并清空。"""
+    db = tmp_path / "screening.db"
+    rewrite_day_l2_board(
+        _D5,
+        [_candidate("600000", 1)],
+        db_path=db,
+        distribution=[("600000", 1.0, 1)],
+    )
+    upsert_forward_scorecard(
+        [
+            {
+                "trade_date": _D5,
+                "pool": "main",
+                "horizon": 1,
+                "n_codes": 1,
+                "top100_mean": 0.01,
+                "bottom100_mean": -0.01,
+                "random100_mean": 0.0,
+                "universe_mean": 0.005,
+                "rank_ic": None,
+                "deciles_json": None,
+                "computed_at": "2026-12-09T17:20:00+08:00",
+            }
+        ],
+        db_path=db,
+    )
+
+    removed = reset_screening_db(db_path=db)
+
+    assert removed["l2_score_distribution"] == 1
+    assert removed["l2_forward_scorecard"] == 1
+    assert list_score_distribution(_D5, db_path=db) == []
+    assert list_forward_scorecard(pool="main", db_path=db) == []
 
 
 # ── 选择模式列与迁移（add-screening-empty-library-fallback T3） ─────────────

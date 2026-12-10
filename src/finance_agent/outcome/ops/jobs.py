@@ -76,6 +76,7 @@ from finance_agent.outcome.regime.job import run_regime_daily
 from finance_agent.outcome.track_record.job import settle_open_predictions
 from finance_agent.outcome.track_record.marking import persist_metrics_snapshot, run_daily_marking
 from finance_agent.outcome.track_record.model import integrity_check
+from finance_agent.screening.forward_job import run_l2_forward_scorecard
 from finance_agent.screening.pipeline import run_microcap_lane, run_screening_daily
 from finance_agent.screening.pool_analysis import (
     run_pool_analysis_daily,
@@ -143,6 +144,9 @@ JOB_IDS: tuple[str, ...] = (
     # 把详情拖成数十分钟）。每天（含周末）跑：周末收割新准入的因子当日获得读数；
     # 快照无新交易日时全部已新鲜 → 零面板构建近零成本。
     "factor_diagnostics_daily",
+    # L2 前向记账（add-l2-forward-scorecard）：17:20——日批窗口（15:30-17:10）之后、
+    # cohort（18:00）之前；只读快照前复权收盘 + 分布表，零 LLM，逐日回补 25 个交易日
+    "l2_forward_scorecard_daily",
     "cohort_batch",
     # 每日汇报（add-auto-pool-analysis-daily-brief）：20:30——cohort 之后，给自动分析
     # 留出完成时间；事实汇总 + LLM 生成，失败写降级摘要并记 failed
@@ -185,6 +189,7 @@ JOB_LABELS: dict[str, str] = {
     "foreign_broker_news_daily": "外资快讯",
     "factor_revival_daily": "拒绝池复苏",
     "factor_diagnostics_daily": "因子诊断读数",
+    "l2_forward_scorecard_daily": "L2 前向记账",
     "cohort_batch": "cohort 跑批",
     "daily_brief_daily": "每日汇报",
     "memory_extract_monthly": "记忆提炼",
@@ -222,6 +227,7 @@ JOB_FUNCS: dict[str, Callable[[], Any]] = {
     "foreign_broker_news_daily": run_foreign_broker_news_daily,
     "factor_revival_daily": run_factor_revival,
     "factor_diagnostics_daily": run_factor_diagnostics,
+    "l2_forward_scorecard_daily": run_l2_forward_scorecard,
     "cohort_batch": run_cohort_batch,
     "daily_brief_daily": run_daily_brief,
     "memory_extract_monthly": run_memory_extract_monthly,
@@ -446,6 +452,14 @@ SCHEDULES: dict[str, dict[str, Any]] = {
         "day_of_week": "*",
         "hour": 17,
         "minute": 15,
+        "timezone": "Asia/Shanghai",
+    },
+    # L2 前向记账（add-l2-forward-scorecard）：17:20——日批窗口（15:30–17:10）之后、
+    # cohort 之前；只读快照 + 分布表，逐日回补最近 25 个交易日的 h=1/5/20。
+    "l2_forward_scorecard_daily": {
+        "day_of_week": "mon-fri",
+        "hour": 17,
+        "minute": 20,
         "timezone": "Asia/Shanghai",
     },
     "cohort_batch": {

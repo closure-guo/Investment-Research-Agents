@@ -718,6 +718,66 @@ def read_close_map(
     return out
 
 
+def read_close_qfq_map(
+    dates: Sequence[str], db_path: str | Path | None = None
+) -> dict[str, dict[str, float]]:
+    """批量读取若干交易日的全市场前复权收盘（``close_qfq``）→ ``{date: {code: close}}``。
+
+    L2 前向记账用：跨期收益须剔分红/拆股影响，故取 ``close_qfq`` 而非
+    ``close_raw``。与 ``read_close_map`` 同款只读语义（不设 ``as_of`` 前视门；
+    空库 → 空 dict）；``close_qfq`` 缺失的行直接排除（不回退 ``close_raw``、
+    不补 0）。日期须为规范 ``YYYY-MM-DD``。
+    """
+    normalized: list[str] = []
+    for value in dates:
+        normalized.append(_parse_date_param(value, param="date").isoformat())
+    if not normalized:
+        return {}
+    placeholders = ", ".join("?" * len(normalized))
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.OperationalError:
+        return {}
+    try:
+        rows = conn.execute(
+            # placeholders 仅为 "?" 序列；日期值全参数化
+            f"SELECT trade_date, code, close_qfq FROM market_snapshot "  # noqa: S608
+            f"WHERE trade_date IN ({placeholders}) AND close_qfq IS NOT NULL",
+            normalized,
+        ).fetchall()
+    finally:
+        conn.close()
+    out: dict[str, dict[str, float]] = {}
+    for trade_date, code, close in rows:
+        out.setdefault(str(trade_date), {})[str(code)] = float(close)
+    return out
+
+
+def read_trade_date_axis(start: str, end: str, *, db_path: str | Path | None = None) -> list[str]:
+    """``[start, end]`` 内 ``market_snapshot`` 的去重升序交易日轴；空库 → ``[]``。
+
+    供前向记账把「t+h 交易日」落到真实交易日（自建日期轴，不依赖外部日历）。
+    ``start > end`` 视为空区间（返回 ``[]``，不报错）。
+    """
+    start_iso = _parse_date_param(start, param="start").isoformat()
+    end_iso = _parse_date_param(end, param="end").isoformat()
+    if start_iso > end_iso:
+        return []
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.OperationalError:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT trade_date FROM market_snapshot "
+            "WHERE trade_date >= ? AND trade_date <= ? ORDER BY trade_date",
+            (start_iso, end_iso),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [str(row[0]) for row in rows]
+
+
 def upsert_security_master(rows: list[dict], db_path: str | Path | None = None) -> int:
     """证券主表 upsert（同 code 覆盖 name/list_date/delist_date/delist_source/updated_at）。
 

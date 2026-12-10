@@ -146,7 +146,7 @@ test('当日时间线：注册表全部任务按排程时刻升序渲染，每�
   //  + add-microcap-lane-analysis 的小票执行（16:12）/小票结算（16:24）/
   //    小票池自动分析（16:47）= 33）
   const items = page.locator('[data-testid^="page-shell-batch-"]')
-  await expect(items).toHaveCount(33)
+  await expect(items).toHaveCount(34)
 
   // 排程升序（数据驱动）：09:00/10:00 月批 → 15:31 行情快照（#602 错峰）→ 15:35 拥挤度 →
   // 15:40 选股 → 15:45 因子衰减监控 → 15:50 内置因子注册 → 15:55 因子收割 →
@@ -205,15 +205,17 @@ test('当日时间线：注册表全部任务按排程时刻升序渲染，每�
   await expect(items.nth(29)).toContainText('拒绝池复苏')
   await expect(items.nth(30)).toContainText('17:15')
   await expect(items.nth(30)).toContainText('因子诊断读数')
-  await expect(items.nth(31)).toContainText('18:00')
-  await expect(items.nth(31)).toContainText('cohort 跑批')
-  await expect(items.nth(32)).toContainText('20:30')
-  await expect(items.nth(32)).toContainText('每日汇报')
+  await expect(items.nth(31)).toContainText('17:20')
+  await expect(items.nth(31)).toContainText('L2 前向记账')
+  await expect(items.nth(32)).toContainText('18:00')
+  await expect(items.nth(32)).toContainText('cohort 跑批')
+  await expect(items.nth(33)).toContainText('20:30')
+  await expect(items.nth(33)).toContainText('每日汇报')
 
   // 每项状态徽章 ∈ 五态（成功/失败/未跑/运行中/跳过；ops 时钟已冻结 + job_runs 已清
   // （beforeAll），徽章确定性落在「未跑」；「今日漏跑」覆盖层的确定性覆盖归
   // ops-missed-badge.spec）
-  for (let index = 0; index < 33; index += 1) {
+  for (let index = 0; index < 34; index += 1) {
     const badge = items.nth(index).getByTestId('status-badge')
     await expect(badge).toHaveAttribute('data-status', /^(active|failed|retired|running|degraded)$/)
     await expect(badge).toHaveText(/^(成功|失败|未跑|运行中|跳过)$/)

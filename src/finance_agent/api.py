@@ -8,6 +8,7 @@ import functools
 import importlib.metadata
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -106,6 +107,7 @@ from finance_agent.screening.store import (  # noqa: E402
     latest_screening_batch,
     latest_successful_batch,
     list_batches,
+    list_forward_scorecard,
 )
 from finance_agent.session_store import (  # noqa: E402
     append_chat,
@@ -3355,6 +3357,74 @@ def _factor_signal_block(selection_mode: str | None) -> dict[str, Any]:
 
 # 池档位（add-microcap-pool-ui）：Literal 违例由 FastAPI 自动 422（非法值不静默回退）
 ScreeningPoolTier = Literal["main", "microcap"]
+# FastAPI 的 Literal[int] 查询参数按字面量严格比较（"5" 会被判 422），故用
+# int + 入口校验代替（add-l2-forward-scorecard）。
+SCREENING_FORWARD_HORIZONS: tuple[int, ...] = (1, 5, 20)
+
+# L2 前向记账口径脚注（add-l2-forward-scorecard：面板与接口共用同一组披露）
+_SCREENING_FORWARD_CAVEATS: tuple[str, ...] = (
+    "等权、不计成本：收益为前复权收盘价变动，未扣交易费用与冲击成本。",
+    "t 收盘入场：入场价为决策日收盘，口径同因子 IC，非次日开盘结算口径。",
+    "缺收益剔除：停牌/退市等无前向收盘的标的从对应分组剔除，不补 0；存在幸存者偏差。",
+    "T+h 窗口重叠：相邻交易日样本共享收益区间，t 值只作量级参考，不作显著性门禁。",
+    "滚动回补：最近 25 个交易日逐日回补，越近的 horizon 越可能未到期（n 更少）。",
+)
+
+
+def _screening_forward_payload(pool: str, horizon: int, days: int) -> dict[str, Any]:
+    """前向记账载荷（同步体，供 to_thread 包裹）：逐日序列 + 汇总 + 口径脚注。
+
+    汇总只做描述统计；样本 < 5 日 → 除 n/起止外全部 None 并标 ``insufficient``
+    （不输出显著性结论措辞）。
+    """
+
+    def _average(values: list[float]) -> float | None:
+        return sum(values) / len(values) if values else None
+
+    def _t_stat(values: list[float]) -> float | None:
+        if len(values) < 2:
+            return None
+        mean = sum(values) / len(values)
+        variance = sum((value - mean) ** 2 for value in values) / (len(values) - 1)
+        if variance <= 0:
+            return None
+        return mean / (math.sqrt(variance) / math.sqrt(len(values)))
+
+    series = [dict(row) for row in list_forward_scorecard(pool=pool, horizon=horizon, limit=days)]
+    excess_random = [
+        float(row["top100_mean"]) - float(row["random100_mean"])
+        for row in series
+        if row["top100_mean"] is not None and row["random100_mean"] is not None
+    ]
+    excess_universe = [
+        float(row["top100_mean"]) - float(row["universe_mean"])
+        for row in series
+        if row["top100_mean"] is not None and row["universe_mean"] is not None
+    ]
+    rank_ics = [float(row["rank_ic"]) for row in series if row["rank_ic"] is not None]
+    insufficient = len(series) < 5
+    summary: dict[str, Any] = {
+        "n": len(series),
+        "start": series[0]["trade_date"] if series else None,
+        "end": series[-1]["trade_date"] if series else None,
+        "insufficient": insufficient,
+        "mean_top_minus_random": None if insufficient else _average(excess_random),
+        "mean_top_minus_universe": None if insufficient else _average(excess_universe),
+        "mean_rank_ic": None if insufficient else _average(rank_ics),
+        "win_rate_top_minus_random": (
+            None
+            if insufficient or not excess_random
+            else sum(1 for value in excess_random if value > 0) / len(excess_random)
+        ),
+        "t_top_minus_random": None if insufficient else _t_stat(excess_random),
+    }
+    return {
+        "pool": pool,
+        "horizon": horizon,
+        "series": series,
+        "summary": summary,
+        "caveats": list(_SCREENING_FORWARD_CAVEATS),
+    }
 
 
 def _screening_pool_payload(queue_snapshot: list[dict], pool: str = POOL_MAIN) -> dict[str, Any]:
@@ -3464,6 +3534,27 @@ async def screening_batches(
     """
     clamped = max(1, min(limit, MAX_BATCH_HISTORY_LIMIT))
     return await asyncio.to_thread(list_batches, clamped, None, pool=pool)
+
+
+@app.get("/api/screening/forward-scorecard")
+async def screening_forward_scorecard(
+    pool: ScreeningPoolTier = "main",
+    horizon: int = 1,
+    days: int = 90,
+) -> dict[str, Any]:
+    """L2 前向记账（add-l2-forward-scorecard）：逐日序列 + 汇总 + 口径脚注。
+
+    只读端点（零 LLM、零写操作）。``horizon`` 仅接受 1/5/20（其余 422）；
+    ``days`` 钳制到 ``[1, 500]``；样本 < 5 日时 ``summary.insufficient=true``
+    且统计量全 None（「样本积累中」语义）。
+    """
+    if horizon not in SCREENING_FORWARD_HORIZONS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"horizon 必须是 {SCREENING_FORWARD_HORIZONS}",
+        )
+    clamped = max(1, min(days, 500))
+    return await asyncio.to_thread(_screening_forward_payload, pool, horizon, clamped)
 
 
 def _screening_freshness_removals(

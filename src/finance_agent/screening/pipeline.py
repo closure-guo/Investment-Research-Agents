@@ -457,6 +457,9 @@ def run_screening_batch(
             )
         rank_corr: tuple[float, int] | None = None
         factor_value_gaps: list[dict[str, Any]] = []
+        # 全量打分分布（add-l2-forward-scorecard）：与 l2_candidates 同事务落库；
+        # 降级批次无综合分语义 → 空序列（不写该日分布）。
+        distribution: list[tuple[str, float, int]] = []
         if has_scorable_factors(scorable_factors, ic_stats):
             # 全量排序后截断 Top-N：截断前榜单用于因子榜/流动性榜秩相关披露
             # （同一 L1 通过集上的只读读数；top_n 下限 1 防 0 值被拒）。
@@ -473,6 +476,10 @@ def run_screening_batch(
             )
             factor_value_gaps = _factor_value_gaps(scorable_factors, stats_out)
             candidates = ranked_all[:l2_top_n]
+            distribution = [
+                (candidate.symbol, candidate.composite_score, candidate.rank)
+                for candidate in ranked_all
+            ]
             liquidity_ranked = liquidity_fallback_rank(
                 amounts_by_code=amounts,
                 passed_codes=passed,
@@ -508,7 +515,9 @@ def run_screening_batch(
                 as_of=trade_date,
                 top_n=l2_top_n,
             )
-        rewrite_day_l2_board(trade_date, candidates, db_path=db_path, pool=pool)
+        rewrite_day_l2_board(
+            trade_date, candidates, db_path=db_path, pool=pool, distribution=distribution
+        )
         l2_top = len(candidates)
         # ④ L3：quick profile 粗筛（事件注入；单只失败降级不阻断）
         client: TriageLLMClient = (

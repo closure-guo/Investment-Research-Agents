@@ -101,6 +101,7 @@ function mockFetch(
     microPool?: ScreeningPoolResponse[]
     analyze?: unknown
     analyzeStatus?: number
+    forward?: unknown
   } = {}
 ) {
   const respond = (body: unknown, status = 200) =>
@@ -128,6 +129,27 @@ function mockFetch(
     }
     if (url === '/api/screening/analyze') {
       return respond(opts.analyze ?? { started: [], queued: [], removed: [] }, opts.analyzeStatus ?? 200)
+    }
+    if (url.startsWith('/api/screening/forward-scorecard')) {
+      return respond(
+        opts.forward ?? {
+          pool: 'main',
+          horizon: 1,
+          series: [],
+          summary: {
+            n: 0,
+            start: null,
+            end: null,
+            insufficient: true,
+            mean_top_minus_random: null,
+            mean_top_minus_universe: null,
+            mean_rank_ic: null,
+            win_rate_top_minus_random: null,
+            t_top_minus_random: null,
+          },
+          caveats: [],
+        }
+      )
     }
     if (url === '/api/sessions') return respond({ sessions: [] })
     if (url === '/api/snapshot/status') {

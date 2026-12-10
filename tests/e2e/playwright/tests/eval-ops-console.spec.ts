@@ -76,6 +76,7 @@ const JOB_IDS = [
   'foreign_broker_news_daily',
   'factor_revival_daily',
   'factor_diagnostics_daily',
+  'l2_forward_scorecard_daily',
   'cohort_batch',
   'daily_brief_daily',
   'memory_extract_monthly',
