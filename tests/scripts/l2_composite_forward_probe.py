@@ -29,9 +29,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-SNAP = Path("/tmp/factor_refinement_pilot/market_snapshot.db")
-LIB = Path("/tmp/factor_refinement_pilot/factor_library.db")
-OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/app/reports/evals/2026-12-08-l2-composite-forward")
+SNAP = Path("/tmp/factor_refinement_pilot/market_snapshot.db")  # noqa: S108 -- 只读冻结副本约定路径
+LIB = Path("/tmp/factor_refinement_pilot/factor_library.db")  # noqa: S108 -- 只读冻结副本约定路径
+OUT = (
+    Path(sys.argv[1])
+    if len(sys.argv) > 1
+    else Path("/app/reports/evals/2026-12-08-l2-composite-forward")
+)
 MIN_IC_SAMPLES = 10
 PROPORTIONAL_SAMPLES = 30
 MIN_TRADING_DAYS = 60
@@ -77,7 +81,7 @@ def main() -> None:
     fwd = {h: forward_returns(close, h) for h in (1, 5, 20)}
     print(f"[panel] {close.shape} {dates[0]}..{dates[-1]} {time.time() - t0:.1f}s", flush=True)
 
-    pool = [row for row in list_active_factors(db_path=LIB)]
+    pool = list(list_active_factors(db_path=LIB))
     print(f"[pool] n={len(pool)} ids={[int(r['id']) for r in pool]}", flush=True)
 
     # 因子值 + 日 IC（权重用）
@@ -148,7 +152,11 @@ def main() -> None:
         rng = np.random.default_rng([SEED, t])
         random100 = list(rng.choice(universe, size=min(TOP_N, len(universe)), replace=False))
 
-        record: dict = {"date": str(day), "n_codes": int(comp.size), "weights": {str(k): round(v, 4) for k, v in w.items()}}
+        record: dict = {
+            "date": str(day),
+            "n_codes": int(comp.size),
+            "weights": {str(k): round(v, 4) for k, v in w.items()},
+        }
         for h in (1, 5, 20):
             f = fwd[h].loc[day]
             top_mean = float(f[top].mean())
@@ -198,7 +206,12 @@ def main() -> None:
         ic_mean = float(np.mean(ic_series)) if ic_series else float("nan")
         ic_std = float(np.std(ic_series, ddof=1)) if len(ic_series) > 1 else float("nan")
         summary["horizons"][f"T+{h}"] = {
-            "composite_ic": {"mean": ic_mean, "icir": ic_mean / ic_std if ic_std else float("nan"), "t": _tstat(ic_series), "n": len(ic_series)},
+            "composite_ic": {
+                "mean": ic_mean,
+                "icir": ic_mean / ic_std if ic_std else float("nan"),
+                "t": _tstat(ic_series),
+                "n": len(ic_series),
+            },
             "top_minus_uni": agg(f"h{h}", "top_minus_uni"),
             "top_minus_rand": agg(f"h{h}", "top_minus_rand"),
             "top_minus_bottom": agg(f"h{h}", "top_minus_bottom"),
@@ -252,7 +265,9 @@ def main() -> None:
     summary["elapsed_s"] = round(time.time() - t0, 1)
 
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    (OUT / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
     h1 = summary["horizons"]["T+1"]
     lines = [
@@ -266,8 +281,8 @@ def main() -> None:
         "| 口径 | 数值 |",
         "|---|---|",
         f"| 有效交易日 | {summary['n_days']} |",
-        f"| 池 | 13 条 active |",
-        f"| 前向口径 | T+1 / T+5 / T+20，t 收盘入场，等权均值 |",
+        "| 池 | 13 条 active |",
+        "| 前向口径 | T+1 / T+5 / T+20，t 收盘入场，等权均值 |",
         "",
         "## 分 horizon",
         "",
