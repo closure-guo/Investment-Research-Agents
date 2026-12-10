@@ -35,6 +35,7 @@ from finance_agent.screening.store import (
     consecutive_days_in_top,
     latest_screening_batch,
     list_l2_candidates,
+    list_score_distribution,
     list_selection_pool,
     list_triage_decisions,
     record_l2_candidates,
@@ -272,6 +273,15 @@ def test_batch_ok_writes_batch_l2_full_list_and_eligible_pool(ws: _Workspace) ->
     l2_symbols = {row["symbol"] for row in list_l2_candidates(_AS_OF, db_path=ws.screening_db)}
     assert l2_symbols == set(_CODES)  # L2 全量名单（Top-N）落库，ST 不在内
 
+    # add-l2-forward-scorecard：全量分布与 l2_candidates 同批落库，rank 连续 1..N
+    distribution = list_score_distribution(_AS_OF, db_path=ws.screening_db)
+    assert [row["rank"] for row in distribution] == [1, 2, 3]
+    assert {row["symbol"] for row in distribution} == set(_CODES)
+    assert {row["symbol"]: row["composite_score"] for row in distribution} == {
+        row["symbol"]: row["composite_score"]
+        for row in list_l2_candidates(_AS_OF, db_path=ws.screening_db)
+    }
+
     pool = list_selection_pool(_AS_OF, db_path=ws.screening_db)
     ranks = {
         row["symbol"]: row["rank"] for row in list_l2_candidates(_AS_OF, db_path=ws.screening_db)
@@ -502,6 +512,10 @@ def test_rerun_same_day_smaller_set_leaves_no_ghost_rows(ws: _Workspace) -> None
     ) == ["000001", "600519"]
     # 出榜标的在当日轴上彻底消失：连续在榜天数不因旧行虚增
     assert consecutive_days_in_top("300750", _AS_OF, db_path=ws.screening_db) == 0
+    # 分布表同样无幽灵行（与 l2_candidates 同事务原子替换）
+    assert sorted(
+        row["symbol"] for row in list_score_distribution(_AS_OF, db_path=ws.screening_db)
+    ) == ["000001", "600519"]
 
 
 def test_latest_successful_pool_returns_latest_ok_batch_with_date(ws: _Workspace) -> None:
@@ -774,6 +788,9 @@ def test_factors_without_ic_records_fall_back(ws: _Workspace) -> None:
     result = _run(ws, library_db_path=library_no_ic)
     assert result["status"] == "ok"
     assert result["selection_mode"] == "fallback"
+    # 降级批次无综合分语义 → 不写分布（add-l2-forward-scorecard）
+    assert list_score_distribution(_AS_OF, db_path=ws.screening_db) == []
+    assert list_l2_candidates(_AS_OF, db_path=ws.screening_db)  # 流动性榜仍照常落库
 
 
 def test_factor_mode_regression_and_batch_tag(ws: _Workspace) -> None:

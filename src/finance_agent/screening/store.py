@@ -72,6 +72,30 @@ CREATE TABLE IF NOT EXISTS l2_candidates (
   rank            INTEGER NOT NULL,
   PRIMARY KEY (trade_date, pool, symbol)
 );
+CREATE TABLE IF NOT EXISTS l2_score_distribution (
+  trade_date      TEXT NOT NULL,
+  pool            TEXT NOT NULL DEFAULT 'main',
+  symbol          TEXT NOT NULL,
+  composite_score REAL NOT NULL,
+  rank            INTEGER NOT NULL,
+  PRIMARY KEY (trade_date, pool, symbol)
+);
+CREATE INDEX IF NOT EXISTS idx_l2_score_dist_date_rank
+  ON l2_score_distribution (trade_date, pool, rank);
+CREATE TABLE IF NOT EXISTS l2_forward_scorecard (
+  trade_date      TEXT NOT NULL,
+  pool            TEXT NOT NULL DEFAULT 'main',
+  horizon         INTEGER NOT NULL,
+  n_codes         INTEGER NOT NULL,
+  top100_mean     REAL,
+  bottom100_mean  REAL,
+  random100_mean  REAL,
+  universe_mean   REAL,
+  rank_ic         REAL,
+  deciles_json    TEXT,
+  computed_at     TEXT NOT NULL,
+  PRIMARY KEY (trade_date, pool, horizon)
+);
 CREATE TABLE IF NOT EXISTS triage_decisions (
   trade_date TEXT NOT NULL,
   pool       TEXT NOT NULL DEFAULT 'main',
@@ -467,6 +491,46 @@ def _l2_payload(
     return payload
 
 
+_DIST_INSERT_SQL = (
+    "INSERT INTO l2_score_distribution (trade_date, pool, symbol, composite_score, rank) "
+    "VALUES (?, ?, ?, ?, ?)"
+)
+
+
+def _dist_payload(
+    trade_date: str,
+    distribution: Sequence[tuple[str, float, int]],
+    *,
+    pool: str = POOL_MAIN,
+) -> list[tuple[str, str, str, float, int]]:
+    """全量分布序列 → ``l2_score_distribution`` payload（开事务前 fail loud）。
+
+    坏值（空 symbol/重复 symbol/非有限分值/非正整数 rank）直接抛 —— 调用方
+    （``rewrite_day_l2_board``）尚未开始事务，旧行不会被清。
+    """
+    payload: list[tuple[str, str, str, float, int]] = []
+    seen: set[str] = set()
+    for symbol, score, rank in distribution:
+        normalized_symbol = str(symbol)
+        if not normalized_symbol:
+            raise ValueError("distribution.symbol 不能为空")
+        if normalized_symbol in seen:
+            raise ValueError(f"distribution 内 symbol 重复: {normalized_symbol!r}")
+        seen.add(normalized_symbol)
+        if isinstance(rank, bool) or not isinstance(rank, int) or rank < 1:
+            raise ValueError(f"rank 必须是正整数: {rank!r}（symbol={normalized_symbol}）")
+        payload.append(
+            (
+                trade_date,
+                pool,
+                normalized_symbol,
+                _finite_float(score, "composite_score"),
+                rank,
+            )
+        )
+    return payload
+
+
 def record_l2_candidates(
     trade_date: str,
     candidates: Sequence[Candidate],
@@ -511,6 +575,7 @@ def rewrite_day_l2_board(
     db_path: str | Path | None = None,
     *,
     pool: str = POOL_MAIN,
+    distribution: Sequence[tuple[str, float, int]] = (),
 ) -> int:
     """日批重跑入口：当日**该档** L2 榜单**原子替换**（单事务），返回写入行数。
 
@@ -529,11 +594,18 @@ def rewrite_day_l2_board(
 
     空批 → 当日榜替换为空（清旧行、写 0 行；日批「候选为空」即当日无在榜标的）。
     任一坏值（非规范日期/rank/分值）→ 整批不落且不清旧行。
+
+    ``distribution``（add-l2-forward-scorecard）：当日**全量** L1 通过集的
+    ``(symbol, composite_score, rank)`` 序列，与 ``l2_candidates`` **同事务**原子替换
+    （先清当日该档 ``l2_score_distribution`` 再写）。分布表只写不读（除前向记账与
+    审计），MUST NOT 反噬 L2/L3/入池判定；降级批次传空序列 → 当日无分布行（该日
+    无综合分语义）。坏值/符号重复在开事务前 fail loud，旧行不动。
     """
     normalized = _parse_trade_date(trade_date)
     if pool not in POOLS:
         raise ValueError(f"非法池 pool {pool!r}；允许: {list(POOLS)}")
     payload = _l2_payload(normalized, candidates, pool=pool)
+    dist_payload = _dist_payload(normalized, distribution, pool=pool)
     init_screening_db(db_path)
     conn = _connect(db_path)
     try:
@@ -543,8 +615,14 @@ def rewrite_day_l2_board(
         conn.execute(
             "DELETE FROM triage_decisions WHERE trade_date = ? AND pool = ?", (normalized, pool)
         )
+        conn.execute(
+            "DELETE FROM l2_score_distribution WHERE trade_date = ? AND pool = ?",
+            (normalized, pool),
+        )
         if payload:
             conn.executemany(_L2_UPSERT_SQL, payload)
+        if dist_payload:
+            conn.executemany(_DIST_INSERT_SQL, dist_payload)
         conn.commit()
         return len(payload)
     finally:
@@ -568,6 +646,177 @@ def list_l2_candidates(
             "SELECT trade_date, pool, symbol, composite_score, rank FROM l2_candidates "
             "WHERE trade_date = ? AND pool = ? ORDER BY rank, symbol",
             (normalized, pool),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+# ── L2 全量打分分布 + 前向记账（add-l2-forward-scorecard） ──────────────────
+
+FORWARD_HORIZONS: tuple[int, ...] = (1, 5, 20)
+
+
+def list_score_distribution(
+    trade_date: str, db_path: str | Path | None = None, *, pool: str = POOL_MAIN
+) -> list[dict[str, Any]]:
+    """某交易日某档**全量** L2 打分分布（按 rank 升序，同 rank 按 symbol 升序）。
+
+    只读（除前向记账/审计外无消费方）；无记录 → 空列表。
+    """
+    normalized = _parse_trade_date(trade_date)
+    if pool not in POOLS:
+        raise ValueError(f"非法池 pool {pool!r}；允许: {list(POOLS)}")
+    init_screening_db(db_path)
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT trade_date, pool, symbol, composite_score, rank FROM l2_score_distribution "
+            "WHERE trade_date = ? AND pool = ? ORDER BY rank, symbol",
+            (normalized, pool),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def list_score_distribution_dates(*, limit: int, db_path: str | Path | None = None) -> list[str]:
+    """最近 ``limit`` 个有打分分布的交易日（去重降序）。"""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError(f"limit 必须是正整数: {limit!r}")
+    init_screening_db(db_path)
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT trade_date FROM l2_score_distribution "
+            "ORDER BY trade_date DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+    finally:
+        conn.close()
+
+
+_FORWARD_UPSERT_SQL = (
+    "INSERT INTO l2_forward_scorecard (trade_date, pool, horizon, n_codes, top100_mean, "
+    "bottom100_mean, random100_mean, universe_mean, rank_ic, deciles_json, computed_at) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    "ON CONFLICT(trade_date, pool, horizon) DO UPDATE SET "
+    "n_codes = excluded.n_codes, top100_mean = excluded.top100_mean, "
+    "bottom100_mean = excluded.bottom100_mean, random100_mean = excluded.random100_mean, "
+    "universe_mean = excluded.universe_mean, rank_ic = excluded.rank_ic, "
+    "deciles_json = excluded.deciles_json, computed_at = excluded.computed_at"
+)
+
+
+def _optional_finite(value: Any, field: str) -> float | None:
+    """可空数值：None 原样返回；其余经 ``_finite_float`` 校验。"""
+    if value is None:
+        return None
+    return _finite_float(value, field)
+
+
+def _forward_payload(rows: Sequence[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    """记账行序列 → ``l2_forward_scorecard`` payload（逐行 fail loud，全有或全无）。"""
+    payload: list[tuple[Any, ...]] = []
+    for row in rows:
+        normalized = _parse_trade_date(str(row.get("trade_date")))
+        pool = str(row.get("pool"))
+        if pool not in POOLS:
+            raise ValueError(f"非法池 pool {pool!r}；允许: {list(POOLS)}")
+        horizon = row.get("horizon")
+        if (
+            isinstance(horizon, bool)
+            or not isinstance(horizon, int)
+            or horizon not in FORWARD_HORIZONS
+        ):
+            raise ValueError(f"horizon 必须是 {FORWARD_HORIZONS}: {horizon!r}")
+        n_codes = row.get("n_codes")
+        if isinstance(n_codes, bool) or not isinstance(n_codes, int) or n_codes < 0:
+            raise ValueError(f"n_codes 必须是非负整数: {n_codes!r}")
+        computed_at = row.get("computed_at")
+        if not isinstance(computed_at, str) or not computed_at.strip():
+            raise ValueError(f"computed_at 必须是非空字符串: {computed_at!r}")
+        deciles = row.get("deciles_json")
+        if deciles is not None:
+            if not isinstance(deciles, str):
+                raise ValueError(f"deciles_json 必须是 JSON 字符串或 None: {deciles!r}")
+            try:
+                parsed = json.loads(deciles)
+            except json.JSONDecodeError:
+                raise ValueError(f"deciles_json 不是合法 JSON: {deciles!r}") from None
+            if not isinstance(parsed, dict):
+                raise ValueError(f"deciles_json 必须是 JSON 对象: {deciles!r}")
+        payload.append(
+            (
+                normalized,
+                pool,
+                horizon,
+                n_codes,
+                _optional_finite(row.get("top100_mean"), "top100_mean"),
+                _optional_finite(row.get("bottom100_mean"), "bottom100_mean"),
+                _optional_finite(row.get("random100_mean"), "random100_mean"),
+                _optional_finite(row.get("universe_mean"), "universe_mean"),
+                _optional_finite(row.get("rank_ic"), "rank_ic"),
+                deciles,
+                computed_at,
+            )
+        )
+    return payload
+
+
+def upsert_forward_scorecard(
+    rows: Sequence[dict[str, Any]], *, db_path: str | Path | None = None
+) -> int:
+    """逐日逐档逐 horizon 的记账行幂等 upsert（同键覆盖）；空批 → 0。
+
+    全部行先校验再进事务：任一坏值 → 一批不落（不部分写）。
+    """
+    payload = _forward_payload(rows)
+    if not payload:
+        return 0
+    init_screening_db(db_path)
+    conn = _connect(db_path)
+    try:
+        conn.executemany(_FORWARD_UPSERT_SQL, payload)
+        conn.commit()
+        return len(payload)
+    finally:
+        conn.close()
+
+
+def list_forward_scorecard(
+    *,
+    pool: str = POOL_MAIN,
+    horizon: int | None = None,
+    limit: int | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """前向记账读（按日期升序）；``limit`` 取**最近** N 行（先降序截断再翻回升序）。"""
+    if pool not in POOLS:
+        raise ValueError(f"非法池 pool {pool!r}；允许: {list(POOLS)}")
+    if horizon is not None and (
+        isinstance(horizon, bool) or not isinstance(horizon, int) or horizon not in FORWARD_HORIZONS
+    ):
+        raise ValueError(f"horizon 必须是 {FORWARD_HORIZONS}: {horizon!r}")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        raise ValueError(f"limit 必须是正整数: {limit!r}")
+    init_screening_db(db_path)
+    conn = _connect(db_path)
+    try:
+        inner = "SELECT * FROM l2_forward_scorecard WHERE pool = ?"
+        params: list[Any] = [pool]
+        if horizon is not None:
+            inner += " AND horizon = ?"
+            params.append(horizon)
+        inner += " ORDER BY trade_date DESC, horizon DESC"
+        if limit is not None:
+            inner += " LIMIT ?"
+            params.append(limit)
+        # 内层 SQL 只由本函数常量与 "?" 占位符拼接，值全参数化
+        rows = conn.execute(
+            f"SELECT * FROM ({inner}) ORDER BY trade_date, horizon",  # noqa: S608
+            params,
         ).fetchall()
         return [dict(row) for row in rows]
     finally:
@@ -1173,11 +1422,13 @@ def list_batches(
 
 
 def reset_screening_db(db_path: str | Path | None = None) -> dict[str, int]:
-    """清空 screening 五表（E2E ``screening_reset`` 造数用）；返回各表删除行数。"""
+    """清空 screening 七表（E2E ``screening_reset`` 造数用）；返回各表删除行数。"""
     init_screening_db(db_path)
     conn = _connect(db_path)
     tables = (
         "l2_candidates",
+        "l2_score_distribution",
+        "l2_forward_scorecard",
         "triage_decisions",
         "screening_batches",
         "selection_pool",

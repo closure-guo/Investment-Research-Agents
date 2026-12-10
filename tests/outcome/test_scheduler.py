@@ -202,7 +202,7 @@ class TestCohortJobRegistration:
         mock_sched_cls.return_value = sched
         assert start_scheduler() is sched
         ids = [call.kwargs.get("id") for call in sched.add_job.call_args_list]
-        assert len(ids) == 34, (
+        assert len(ids) == 35, (
             ids
         )  # 32 日批/月批 + 1 个一次性启动补跑 job（ops_catch_up_once，非 JOB_IDS 成员）
         # 31→34：+paper_execute_microcap(16:12)/paper_settle_microcap(16:24)/auto_pool_analysis_microcap(16:47)
@@ -257,6 +257,7 @@ class TestCohortJobRegistration:
             "foreign_broker_news_daily",
             "factor_revival_daily",
             "factor_diagnostics_daily",
+            "l2_forward_scorecard_daily",
         }
 
     @patch.dict(os.environ, {"TESTING": "", "DECISION_SETTLE_ENABLED": "1"})
@@ -561,7 +562,7 @@ class TestMisfireHardening:
         mock_sched_cls.return_value = sched
         start_scheduler()
         ids = [call.kwargs.get("id") for call in sched.add_job.call_args_list]
-        assert len(ids) == 34, (
+        assert len(ids) == 35, (
             ids
         )  # 32 日批/月批 + 1 个一次性启动补跑 job（须同样带 misfire/coalesce）
         # 31→34：+paper_execute_microcap(16:12)/paper_settle_microcap(16:24)/auto_pool_analysis_microcap(16:47)

@@ -38,6 +38,7 @@ from finance_agent.screening.store import (
     list_screening_removals,
     list_selection_pool,
     record_screening_batch,
+    upsert_forward_scorecard,
 )
 
 _AS_OF = "2026-10-13"
@@ -1011,3 +1012,98 @@ def test_seed_screening_microcap_tier(testing_client) -> None:
 
     micro_pool = testing_client.get("/api/screening/pool", params={"pool": "microcap"}).json()
     assert len(micro_pool["pool"]) == 2
+
+
+# ── L2 前向记账（add-l2-forward-scorecard） ─────────────────────────────────
+
+
+def _forward_rows(count: int = 6, *, pool: str = "main", horizon: int = 1) -> list[dict]:
+    return [
+        {
+            "trade_date": f"2026-12-{day:02d}",
+            "pool": pool,
+            "horizon": horizon,
+            "n_codes": 300,
+            "top100_mean": 0.01 * (index + 1),
+            "bottom100_mean": -0.01 * (index + 1),
+            "random100_mean": 0.0,
+            "universe_mean": 0.005,
+            "rank_ic": 0.01 * (index + 1),
+            "deciles_json": '{"0": -0.01, "9": 0.01}',
+            "computed_at": "2026-12-09T17:20:00+08:00",
+        }
+        for index, day in enumerate(range(1, count + 1))
+    ]
+
+
+def test_forward_scorecard_empty_state(_screening_db) -> None:
+    body = TestClient(app).get("/api/screening/forward-scorecard").json()
+
+    assert body["pool"] == "main" and body["horizon"] == 1
+    assert body["series"] == []
+    assert body["summary"]["n"] == 0
+    assert body["summary"]["insufficient"] is True
+    assert body["summary"]["mean_top_minus_random"] is None
+    assert len(body["caveats"]) == 5
+
+
+def test_forward_scorecard_summary_and_filters(_screening_db) -> None:
+    upsert_forward_scorecard(_forward_rows(6))
+    upsert_forward_scorecard(_forward_rows(2, pool="microcap", horizon=5))
+
+    body = TestClient(app).get("/api/screening/forward-scorecard").json()
+
+    assert [row["trade_date"] for row in body["series"]] == [
+        "2026-12-01",
+        "2026-12-02",
+        "2026-12-03",
+        "2026-12-04",
+        "2026-12-05",
+        "2026-12-06",
+    ]
+    summary = body["summary"]
+    assert summary["n"] == 6
+    assert summary["insufficient"] is False
+    assert summary["start"] == "2026-12-01"
+    assert summary["end"] == "2026-12-06"
+    assert summary["mean_top_minus_random"] == pytest.approx(0.035)
+    assert summary["mean_top_minus_universe"] == pytest.approx(0.03)
+    assert summary["mean_rank_ic"] == pytest.approx(0.035)
+    assert summary["win_rate_top_minus_random"] == pytest.approx(1.0)
+    assert summary["t_top_minus_random"] is not None
+
+    micro = (
+        TestClient(app)
+        .get("/api/screening/forward-scorecard", params={"pool": "microcap", "horizon": 5})
+        .json()
+    )
+    assert micro["summary"]["n"] == 2
+    assert micro["summary"]["insufficient"] is True
+
+    other = TestClient(app).get("/api/screening/forward-scorecard", params={"horizon": 20}).json()
+    assert other["series"] == []
+
+
+def test_forward_scorecard_days_limit_keeps_recent_rows(_screening_db) -> None:
+    upsert_forward_scorecard(_forward_rows(3))
+
+    body = TestClient(app).get("/api/screening/forward-scorecard", params={"days": 2}).json()
+
+    assert [row["trade_date"] for row in body["series"]] == ["2026-12-02", "2026-12-03"]
+
+
+def test_forward_scorecard_rejects_bad_filters(_screening_db) -> None:
+    client = TestClient(app)
+    assert client.get("/api/screening/forward-scorecard", params={"horizon": 2}).status_code == 422
+    assert client.get("/api/screening/forward-scorecard", params={"pool": "foo"}).status_code == 422
+
+
+def test_seed_screening_forward_rows(testing_client) -> None:
+    """seed 透传前向记账行（add-l2-forward-scorecard）：E2E 面板有数据态造数。"""
+    resp = testing_client.post("/api/test/seed", json={"screening": {"forward": _forward_rows(6)}})
+    assert resp.status_code == 200
+
+    body = testing_client.get("/api/screening/forward-scorecard").json()
+    assert body["summary"]["n"] == 6
+    assert body["summary"]["insufficient"] is False
+    assert body["summary"]["mean_top_minus_random"] == pytest.approx(0.035)

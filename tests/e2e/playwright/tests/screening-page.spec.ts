@@ -384,3 +384,58 @@ test('切回主档：既有行与批次内容恢复', async ({ page, request }) 
   await expect(page.getByTestId('screening-analyze-btn')).toBeVisible()
   await expect(page.getByTestId('screening-microcap-gate-observation')).toHaveCount(0)
 })
+
+// ── L2 前向记账面板（add-l2-forward-scorecard） ─────────────────────────────
+
+function forwardRows(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    trade_date: `2026-12-${String(index + 1).padStart(2, '0')}`,
+    pool: 'main',
+    horizon: 1,
+    n_codes: 300,
+    top100_mean: 0.01 * (index + 1),
+    bottom100_mean: -0.01 * (index + 1),
+    random100_mean: 0.0,
+    universe_mean: 0.005,
+    rank_ic: 0.01 * (index + 1),
+    deciles_json: '{"0": -0.01, "9": 0.01}',
+    computed_at: '2026-12-09T17:20:00+08:00',
+  }))
+}
+
+async function seedForward(request: APIRequestContext, count: number) {
+  const resp = await request.post(`${apiBase()}/api/test/seed`, {
+    data: { screening: { forward: forwardRows(count) } },
+  })
+  expect(resp.ok()).toBeTruthy()
+}
+
+test('L2 前向记账：无数据 → 样本积累中空态', async ({ page }) => {
+  await page.goto('/screening')
+  await expect(page.getByTestId('l2-forward-empty')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByTestId('l2-forward-empty')).toContainText('样本积累中')
+  await expect(page.getByTestId('l2-forward-summary')).toHaveCount(0)
+  await expect(page.getByTestId('l2-forward-error')).toHaveCount(0)
+})
+
+test('L2 前向记账：种子 6 日 → 汇总、曲线与五条口径脚注', async ({ page, request }) => {
+  await seedForward(request, 6)
+
+  await page.goto('/screening')
+  await expect(page.getByTestId('l2-forward-summary')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByTestId('l2-forward-summary-n')).toContainText('6 日')
+  await expect(page.getByTestId('l2-forward-summary-top-random')).toContainText('3.500%')
+  await expect(page.getByTestId('l2-forward-chart')).toBeVisible()
+  await expect(page.getByTestId('l2-forward-range')).toContainText('2026-12-01 ~ 2026-12-06')
+  await expect(page.getByTestId('l2-forward-caveats').locator('li')).toHaveCount(5)
+})
+
+test('L2 前向记账：种子 3 日 → 样本不足态（不出统计量与曲线）', async ({ page, request }) => {
+  await seedForward(request, 3)
+
+  await page.goto('/screening')
+  await expect(page.getByTestId('l2-forward-insufficient')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByTestId('l2-forward-insufficient')).toContainText('样本积累中（n=3）')
+  await expect(page.getByTestId('l2-forward-summary')).toHaveCount(0)
+  await expect(page.getByTestId('l2-forward-chart')).toHaveCount(0)
+})

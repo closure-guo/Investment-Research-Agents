@@ -106,6 +106,7 @@ from finance_agent.outcome.regime.job import run_regime_daily
 from finance_agent.outcome.track_record.job import settle_open_predictions
 from finance_agent.outcome.track_record.marking import persist_metrics_snapshot, run_daily_marking
 from finance_agent.outcome.track_record.model import integrity_check
+from finance_agent.screening.forward_job import run_l2_forward_scorecard
 from finance_agent.screening.pipeline import run_microcap_lane, run_screening_daily
 from finance_agent.screening.pool_analysis import (
     run_pool_analysis_daily,
@@ -254,6 +255,19 @@ def _factor_diagnostics_job() -> None:
     隔离；快照无新交易日 → 零面板构建近零成本。批内失败不上抛（作业记 ok）。
     """
     _with_retry("factor_diagnostics_daily", "factor diagnostics daily", run_factor_diagnostics)
+
+
+def _l2_forward_scorecard_job() -> None:
+    """add-l2-forward-scorecard：L2 前向记账日批（17:20，诊断之后、cohort 之前）。
+
+    只读快照前复权收盘 + 分布/记账表，零 LLM；逐日回补最近 25 个交易日的
+    h=1/5/20。单日异常上抛（run_job 记 failed），下次重试回补。
+    """
+    _with_retry(
+        "l2_forward_scorecard_daily",
+        "l2 forward scorecard daily",
+        run_l2_forward_scorecard,
+    )
 
 
 def _settle_job() -> None:
@@ -798,6 +812,15 @@ def start_scheduler() -> BackgroundScheduler | None:
         _factor_diagnostics_job,
         _cron_for("factor_diagnostics_daily"),
         id="factor_diagnostics_daily",
+        replace_existing=True,
+        **_JOB_MISFIRE_KW,
+    )
+    # add-l2-forward-scorecard：L2 前向记账（17:20）——诊断（17:15）之后、
+    # cohort 之前；只读快照 + 分布表，逐日回补 h=1/5/20。
+    scheduler.add_job(
+        _l2_forward_scorecard_job,
+        _cron_for("l2_forward_scorecard_daily"),
+        id="l2_forward_scorecard_daily",
         replace_existing=True,
         **_JOB_MISFIRE_KW,
     )

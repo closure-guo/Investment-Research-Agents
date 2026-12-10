@@ -45,10 +45,11 @@ async def run_test_seed(req: dict[str, Any]) -> dict[str, Any]:
     顶层可选 snapshot（dict：写 snapshot_meta 键）与 snapshot_reset（bool：先清
     快照三表）造行情快照告警态（add-market-snapshot D6），同样无需 chat_history。
     顶层可选 screening（dict：``batch`` 造批次行（含 error 造失败横幅）、``pool``
-    造精选池行、``queue`` 造批量分析队列徽标态；``batches[]/batch`` 行可选
+    造精选池行、``queue`` 造批量分析队列徽标态、``forward`` 造 L2 前向记账行
+    （add-l2-forward-scorecard）；``batches[]/batch`` 行可选
     ``tier``（档位，缺省 main）、``frontier_gate``、``exec_constraints``
     （add-microcap-pool-ui））与 screening_reset（bool：清
-    screening 五表**并丢弃进程内队列单例**）造选股页确定性状态
+    screening 七表**并丢弃进程内队列单例**）造选股页确定性状态
     （add-screening-pipeline S6）；库路径于调用期读 SCREENING_DB_PATH（导入期
     冻结会让 E2E 注入失效）。
     顶层可选 memory（dict：``clauses`` 造条款，逐条经既有落库 + 状态机置
@@ -261,7 +262,7 @@ async def run_test_seed(req: dict[str, Any]) -> dict[str, Any]:
             "last_attempt_at", datetime.now(ZoneInfo("Asia/Shanghai")).isoformat()
         )
         set_meta_many(snapshot_meta)
-    # add-screening-pipeline S6：选股页造数——可选先 reset（清五表 + 丢弃进程内
+    # add-screening-pipeline S6：选股页造数——可选先 reset（清七表 + 丢弃进程内
     # 队列单例）再写批次/池/队列。库路径调用期读 SCREENING_DB_PATH（store 各入口
     # env 口径）；队列为进程内单例（徽标态造数，不启动轮询/补位）。
     if req.get("screening_reset"):
@@ -319,6 +320,14 @@ async def run_test_seed(req: dict[str, Any]) -> dict[str, Any]:
         queue_seed = screening_seed.get("queue")
         if isinstance(queue_seed, list):
             _get_analyze_queue().seed(queue_seed)
+        # add-l2-forward-scorecard：前向记账行（逐行经生产同源 upsert；坏值 fail loud）
+        forward_seed = screening_seed.get("forward")
+        if isinstance(forward_seed, list):
+            from finance_agent.screening.store import (
+                upsert_forward_scorecard as _seed_forward,
+            )
+
+            _seed_forward(forward_seed)
     # 每日汇报造数（add-auto-pool-analysis-daily-brief）：E2E/前端测试用；
     # 同日期 upsert，不产生重复行。
     daily_brief_seed = req.get("daily_brief")
