@@ -23,10 +23,10 @@
 
 ## 2. P0-B 未及持仓样本单列（track-record）
 
-- [ ] 2.1 失败测试：superseded 持仓 0 天 → `not_held`，收益为 NULL，不进胜率 / 中性带 / 回避判定 / 校准
-- [ ] 2.2 失败测试：持仓 ≥ 1 个交易日的 superseded 观点结算行为不变
-- [ ] 2.3 失败测试：存量「`resolved_neutral` + `superseded` + 退出价 = 结算入场价」的行在统计读取时排除且库内状态不变
-- [ ] 2.4 实现新终态 `not_held`、读取时排除、总览 `not_held` 计数
+- [x] 2.1 失败测试：superseded 持仓 0 天 → `not_held`，收益为 NULL，不进胜率 / 中性带 / 回避判定 / 校准
+- [x] 2.2 失败测试：持仓 ≥ 1 个交易日的 superseded 观点结算行为不变
+- [x] 2.3 失败测试：存量「`resolved_neutral` + `superseded` + 退出价 = 结算入场价」的行在统计读取时排除且库内状态不变
+- [x] 2.4 实现新终态 `not_held`、读取时排除、总览 `not_held` 计数
 - [ ] 2.5 前端：观点日志「未及持仓」状态标签与筛选
 
 ## 3. P0-C supersede 结算行情新鲜度门（track-record）

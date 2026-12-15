@@ -58,6 +58,8 @@ def test_statuses_enum():
         "unresolvable",
         # 同日重复观点关闭终态(add-prediction-pool-integrity)：不计统计分母
         "duplicate_of_day",
+        # 零持仓 superseded 终态(fix-analysis-pipeline-gaps 2.x)：无结算读数、不计分母
+        "not_held",
     )
 
 

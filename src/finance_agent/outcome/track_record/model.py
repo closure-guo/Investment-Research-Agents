@@ -71,6 +71,8 @@ PREDICTIONS_STATUSES = (
     "unresolvable",
     # 同日重复观点关闭终态（add-prediction-pool-integrity）：无结算读数、不计统计分母
     "duplicate_of_day",
+    # fix-analysis-pipeline-gaps 2.x：零持仓 superseded 终态（入场日=退出日，无结算读数）
+    "not_held",
 )
 _FROZEN_FIELDS = (
     "direction",
@@ -1271,6 +1273,8 @@ _STATUS_LABELS = {
     "回避": "avoidance",
     "不可判定": "unresolvable",
     "同日重复": "duplicate_of_day",
+    # fix-analysis-pipeline-gaps 2.x
+    "未及持仓": "not_held",
 }
 
 
@@ -1556,18 +1560,32 @@ def prediction_stats(
         where = " WHERE 1=1" + cond
         src_cond = cond  # 除 COUNT(*) 无 WHERE 的查询外，条件部分相同
         ls = " AND direction IN ('long','short')"  # 主指标人口限可执行决策(§1.9①)
+        # fix-analysis-pipeline-gaps 2.x：零持仓 superseded 行（入库时记 resolved_neutral、
+        # 退出价=结算入场价）在统计读取时排除，历史行不回改；新行直接落 not_held 终态。
+        legacy_zero_hold = (
+            "NOT (status='resolved_neutral' AND resolution_rule='superseded'"
+            " AND settle_entry_price IS NOT NULL AND exit_price IS NOT NULL"
+            " AND ABS(exit_price - settle_entry_price) < 1e-9)"
+        )
         # where/src_cond 均为固定字面量拼装 + 值参数化
         q_total = f"SELECT COUNT(*) FROM predictions{where}"  # noqa: S608
         q_open = f"SELECT COUNT(*) FROM predictions WHERE status='open'{src_cond}"  # noqa: S608
         q_win = f"SELECT COUNT(*) FROM predictions WHERE status='resolved_win'{ls}{src_cond}"  # noqa: S608
         q_loss = f"SELECT COUNT(*) FROM predictions WHERE status='resolved_loss'{ls}{src_cond}"  # noqa: S608
-        q_avg = f"SELECT AVG(excess_return) FROM predictions WHERE status IN ('resolved_win','resolved_loss','resolved_neutral'){ls}{src_cond}"  # noqa: S608
-        q_counts = f"SELECT status, COUNT(*) FROM predictions{where} GROUP BY status"  # noqa: S608
+        q_avg = f"SELECT AVG(excess_return) FROM predictions WHERE status IN ('resolved_win','resolved_loss','resolved_neutral'){ls}{src_cond} AND {legacy_zero_hold}"  # noqa: S608
+        q_counts = f"SELECT status, COUNT(*) FROM predictions{where} AND {legacy_zero_hold} GROUP BY status"  # noqa: S608
+        q_not_held = (
+            "SELECT COUNT(*) FROM predictions WHERE ("  # noqa: S608 — 固定字面量 + 值参数化
+            "status='not_held' OR (status='resolved_neutral' AND resolution_rule='superseded'"
+            " AND settle_entry_price IS NOT NULL AND exit_price IS NOT NULL"
+            " AND ABS(exit_price - settle_entry_price) < 1e-9)"
+            f"){src_cond}"
+        )
         # where/src_cond 为固定字面量拼装 + 值参数化（同上方各查询）
         q_cont = (
             "SELECT symbol, excess_return, neutral_band_used FROM predictions"  # noqa: S608
             " WHERE status IN ('resolved_win','resolved_loss','resolved_neutral')"
-            f"{ls}{src_cond}"
+            f"{ls}{src_cond} AND {legacy_zero_hold}"
         )
         total = int(conn.execute(q_total, params).fetchone()[0])
         open_count = int(conn.execute(q_open, params).fetchone()[0])
@@ -1601,6 +1619,8 @@ def prediction_stats(
             "win_rate": win_rate,
             "avg_excess": avg_excess,
             "status_counts": dict(conn.execute(q_counts, params).fetchall()),
+            # fix-analysis-pipeline-gaps 2.x：未及持仓单列计数（含存量零持仓 superseded 行）
+            "not_held": int(conn.execute(q_not_held, params).fetchone()[0]),
             # update-outcome-band-volatility-scaled：连续超额读数族 + 去重与分段计数
             "excess_n": excess_n,
             "excess_median": excess_median,

@@ -125,6 +125,7 @@ def settle_open_predictions(
         "scores_reported": 0,
         "errors": 0,
         "duplicates_closed": 0,
+        "not_held": 0,
     }
     try:
         # 显式 limit=100_000（与 model.py 钳制上限一致）：open 池日批必须全量读取，
@@ -181,6 +182,23 @@ def settle_open_predictions(
                             result["skipped"] += 1
                             continue
                         exit_date = str(kline.iloc[-1]["日期"])
+                        if exit_date <= entry_date:
+                            # fix-analysis-pipeline-gaps 2.x：零持仓 superseded（入场=退出）
+                            # → 独立终态 not_held（无结算读数、不进统计分母），不记中性
+                            update_prediction_status(
+                                old["prediction_id"],
+                                {
+                                    "status": "not_held",
+                                    "exit_price": exit_price,
+                                    "resolution_rule": "superseded",
+                                    "resolved_at": exit_date,
+                                    "settle_entry_price": entry,
+                                },
+                                db_path,
+                            )
+                            result["superseded"] += 1
+                            result["not_held"] += 1
+                            continue
                         # update-outcome-band-volatility-scaled：superseded 与到期判定
                         # 共用同一波动率自适应带宽（以入场日前的 20 日窗口为准）。
                         band = scaled_neutral_band(realized_daily_vol(kline, entry_date))

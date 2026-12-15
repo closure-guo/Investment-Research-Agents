@@ -279,6 +279,10 @@ def load_prediction_samples(
             "SELECT symbol, resolved_at, raw_return FROM predictions"
             " WHERE status IN ('resolved_win','resolved_loss','resolved_neutral')"
             " AND raw_return IS NOT NULL AND resolved_at IS NOT NULL"
+            # fix-analysis-pipeline-gaps 2.x：存量零持仓 superseded 行不计样本
+            " AND NOT (status='resolved_neutral' AND resolution_rule='superseded'"
+            " AND settle_entry_price IS NOT NULL AND exit_price IS NOT NULL"
+            " AND ABS(exit_price - settle_entry_price) < 1e-9)"
         )
         params: tuple[Any, ...] = ()
         if version_seq is not None:
