@@ -12,13 +12,13 @@
 
 ## 1. P0-A 政策段登记（track-record / strategy-scorecards）
 
-- [ ] 1.1 失败测试：`agents` 为空时总览返回 `epochs_registered: false` 与 `cross_epoch: true`
-- [ ] 1.2 失败测试：登记切换点后按 `created_at` 回填 `version_seq`，重复执行幂等、冻结字段逐字节不变
-- [ ] 1.3 失败测试：总览 `version_seq` 过滤——缺省当前段（方向结算 0 条 → 胜率 null、样本量 0），`version_seq=all` 标注跨段
-- [ ] 1.4 失败测试：组合净值曲线按段起算并支持同款过滤
-- [ ] 1.5 失败测试：观点线成绩单按 `version_seq` 取样本，样本门槛按过滤后判定
-- [ ] 1.6 实现 1.1–1.5 对应的登记、回填、过滤与披露
-- [ ] 1.7 回填脚本（`scripts/`）：dry-run 输出各段计数，备份先行，审计日志留痕
+- [x] 1.1 失败测试：`agents` 为空时总览返回 `epochs_registered: false` 与 `cross_epoch: true`
+- [x] 1.2 失败测试：登记切换点后按 `created_at` 回填 `version_seq`，重复执行幂等、冻结字段逐字节不变
+- [x] 1.3 失败测试：总览政策段过滤（`version`）——缺省当前段（方向结算 0 条 → 胜率 null、settled 0），`version=all` 标注跨段
+- [x] 1.4 失败测试：组合净值曲线按段起算并支持同款过滤
+- [x] 1.5 失败测试：观点线成绩单按政策段取样本，样本门槛按过滤后判定
+- [x] 1.6 实现 1.1–1.5 对应的登记、回填、过滤与披露
+- [x] 1.7 回填脚本（`scripts/backfill_policy_epochs.py`）：dry-run 输出各段计数，备份先行，审计日志留痕
 - [ ] 1.8 前端：战绩页政策段切换与跨段标注
 
 ## 2. P0-B 未及持仓样本单列（track-record）

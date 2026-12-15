@@ -15,7 +15,7 @@ import os
 import sqlite3
 import statistics
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +221,7 @@ def init_track_record_tables(db_path: str | Path | None = None) -> None:
         _migrate_metrics_beta_alpha_columns(conn)
         _migrate_trigger_tracking_columns(conn)
         _migrate_lane_column(conn)
+        _migrate_agent_epoch_column(conn)
         conn.commit()
     finally:
         conn.close()
@@ -317,6 +318,21 @@ def _migrate_lane_column(conn: sqlite3.Connection) -> None:
             conn.execute(ddl)
 
 
+# ── fix-analysis-pipeline-gaps 1.x：agents.effective_from 政策段起效日（幂等迁移）──
+_AGENT_EPOCH_COLUMNS = (("effective_from", "ALTER TABLE agents ADD COLUMN effective_from TEXT"),)
+
+
+def _migrate_agent_epoch_column(conn: sqlite3.Connection) -> None:
+    """补 agents.effective_from（政策段起效日；幂等：先查 PRAGMA table_info）。
+
+    存量 agents 行（旧 register_agent 登记）无 effective_from → 时间线回退 created_at 日期。
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
+    for col, ddl in _AGENT_EPOCH_COLUMNS:
+        if col not in cols:
+            conn.execute(ddl)
+
+
 def compute_snapshot_hash(rationale_snapshot: Any) -> str:
     """SHA-256(canonical JSON)。dict 递归排序键、ensure_ascii=False，稳定跨运行。"""
     import hashlib
@@ -377,6 +393,8 @@ def get_active_agent(db_path: str | Path | None = None) -> dict[str, Any] | None
     try:
         row = conn.execute("SELECT * FROM agents WHERE retired_at IS NULL").fetchone()  # noqa: S608
         return dict(row) if row else None
+    except sqlite3.OperationalError:  # 空库/老库无 agents 表：按无登记如实返回
+        return None
     finally:
         conn.close()
 
@@ -386,6 +404,8 @@ def list_agents(db_path: str | Path | None = None) -> list[dict[str, Any]]:
     try:
         rows = conn.execute("SELECT * FROM agents ORDER BY version_seq ASC").fetchall()  # noqa: S608
         return [dict(r) for r in rows]
+    except sqlite3.OperationalError:  # 空库/老库无 agents 表：按未登记政策段如实返回
+        return []
     finally:
         conn.close()
 
@@ -395,6 +415,165 @@ def get_agent(version_seq: int, db_path: str | Path | None = None) -> dict[str, 
     try:
         row = conn.execute("SELECT * FROM agents WHERE version_seq=?", (version_seq,)).fetchone()
         return dict(row) if row else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+
+
+# ── fix-analysis-pipeline-gaps 1.x：政策段（决策政策切换）登记与回填 ──
+def register_policy_epoch(
+    effective_from: str,
+    model_version: str,
+    strategy_version: str | None = None,
+    note: str | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """登记一个政策段：``effective_from``（YYYY-MM-DD）起生效的决策政策版本。
+
+    与 ``register_agent`` 的区别：起效日是显式入参（可追溯登记历史切换点），
+    旧活跃段 retired_at 落切换生效日而非登记此刻；``effective_from`` 必须严格
+    晚于已登记的最新段起点（时间线单调，防回填歧义）。
+    """
+    try:
+        normalized = date.fromisoformat(str(effective_from)).isoformat()
+    except ValueError as exc:
+        raise ValueError(f"effective_from 须为 YYYY-MM-DD: {effective_from!r}") from exc
+    conn = _connect(db_path)
+    try:
+        existing = conn.execute(
+            "SELECT version_seq, effective_from, created_at FROM agents ORDER BY version_seq"
+        ).fetchall()
+        starts = [_epoch_start(r) for r in existing]
+        if starts and normalized <= max(starts):
+            raise ValueError(
+                f"effective_from {normalized} 必须晚于已登记的最新政策段起点 {max(starts)}"
+            )
+        now = datetime.now().isoformat()
+        conn.execute("UPDATE agents SET retired_at=? WHERE retired_at IS NULL", (normalized,))
+        seq_row = conn.execute(
+            "SELECT COALESCE(MAX(version_seq), 0) + 1 AS n FROM agents"
+        ).fetchone()
+        version_seq = int(seq_row["n"])
+        agent_id = f"ag_{uuid.uuid4().hex[:12]}"
+        conn.execute(
+            """INSERT INTO agents (agent_id, model_version, strategy_version, version_seq,
+                 retired_at, created_at, note, effective_from)
+               VALUES (?, ?, ?, ?, NULL, ?, ?, ?)""",
+            (agent_id, model_version, strategy_version, version_seq, now, note, normalized),
+        )
+        conn.commit()
+        return {
+            "agent_id": agent_id,
+            "model_version": model_version,
+            "strategy_version": strategy_version,
+            "version_seq": version_seq,
+            "effective_from": normalized,
+            "retired_at": None,
+            "created_at": now,
+            "note": note,
+        }
+    finally:
+        conn.close()
+
+
+def _epoch_start(row: Any) -> str:
+    """政策段起点：effective_from 优先，存量缺列行回退 created_at 日期。"""
+    return str(row["effective_from"] or str(row["created_at"] or "")[:10])
+
+
+def _epoch_timeline(conn: sqlite3.Connection) -> list[tuple[str, int]]:
+    rows = conn.execute(
+        "SELECT version_seq, effective_from, created_at FROM agents ORDER BY version_seq ASC"
+    ).fetchall()
+    timeline = [(_epoch_start(r), int(r["version_seq"])) for r in rows]
+    timeline.sort(key=lambda item: (item[0], item[1]))
+    return timeline
+
+
+def _epoch_for_date(timeline: list[tuple[str, int]], day: str) -> int | None:
+    chosen = None
+    for start, seq in timeline:
+        if start <= day:
+            chosen = seq
+        else:
+            break
+    return chosen
+
+
+def backfill_version_seq(
+    *, dry_run: bool = False, db_path: str | Path | None = None
+) -> dict[str, Any]:
+    """按政策段时间线为 ``version_seq IS NULL`` 的存量观点回填归属（按 created_at 日期）。
+
+    幂等：只补 NULL 行；已有 version_seq 且与时间线不一致的只计入 ``mismatched``，
+    MUST NOT 改写。只写 version_seq 列与 audit_log（action=backfill_version_seq），
+    MUST NOT 触碰冻结字段。dry_run 只出计划不写库。
+    """
+    conn = _connect(db_path)
+    try:
+        timeline = _epoch_timeline(conn)
+        rows = conn.execute(
+            "SELECT prediction_id, created_at, version_seq FROM predictions"
+        ).fetchall()
+        assigned: dict[str, int] = {}
+        updates: list[tuple[int, str]] = []
+        unassigned = 0
+        mismatched = 0
+        for r in rows:
+            day = str(r["created_at"] or "")[:10]
+            target = _epoch_for_date(timeline, day)
+            current = r["version_seq"]
+            if current is None:
+                if target is None:
+                    unassigned += 1
+                    continue
+                key = str(target)
+                assigned[key] = assigned.get(key, 0) + 1
+                updates.append((target, str(r["prediction_id"])))
+            elif target is not None and int(current) != target:
+                mismatched += 1
+        if not dry_run and updates:
+            now = datetime.now().isoformat()
+            conn.executemany("UPDATE predictions SET version_seq=? WHERE prediction_id=?", updates)
+            conn.executemany(
+                """INSERT INTO audit_log (prediction_id, action, old_status, new_status,
+                     detail, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (
+                        pid,
+                        "backfill_version_seq",
+                        None,
+                        None,
+                        f"version_seq -> {seq}",
+                        "backfill",
+                        now,
+                    )
+                    for seq, pid in updates
+                ],
+            )
+            conn.commit()
+        return {
+            "dry_run": dry_run,
+            "epochs": len(timeline),
+            "assigned": dict(sorted(assigned.items(), key=lambda kv: int(kv[0]))),
+            "updated": len(updates),
+            "unassigned": unassigned,
+            "mismatched": mismatched,
+        }
+    finally:
+        conn.close()
+
+
+def prediction_ids_not_in_version(version_seq: int, db_path: str | Path | None = None) -> set[str]:
+    """不属于指定政策段的观点 id 集合（version_seq NULL 或异段）——净值/切片排除用。"""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT prediction_id FROM predictions WHERE version_seq IS NULL OR version_seq<>?",
+            (version_seq,),
+        ).fetchall()
+        return {str(r["prediction_id"]) for r in rows}
     finally:
         conn.close()
 

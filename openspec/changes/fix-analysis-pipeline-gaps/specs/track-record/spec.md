@@ -6,7 +6,7 @@
 
 系统 SHALL 把每一次**决策政策切换**（提示词或节点逻辑改变了「输出什么方向的观点」）登记为 `agents` 表的一个版本（track-record-versioning），切换点前后 SHALL 各有一段（含起点段），并 SHALL 以切换生效时间为界把存量观点按 `created_at` 回填归属到对应 `version_seq`。回填 SHALL 幂等且 MUST NOT 触碰冻结字段。未登记任何切换点时，系统 SHALL 识别为「分段未启用」并在读数中如实披露（`epochs_registered: false`），MUST NOT 把跨政策段合计当作当前政策的表现。
 
-战绩总览、组合净值曲线与观点线成绩单 SHALL 接受 `version_seq` 过滤；缺省 SHALL 取**当前政策段**（`retired_at` 为空的最新版本）作为头条口径，并带 `version_seq` 与 `epoch_label`；显式请求全段（`version_seq=all`）时 SHALL 返回跨段合计并标注 `cross_epoch: true`。样本门槛按过滤后的样本判定，MUST NOT 用其他政策段的样本补足。
+战绩总览、组合净值曲线与观点线成绩单 SHALL 接受政策段过滤（查询参数 `version`：整数段号或 `all`；响应字段 `version_seq`）；缺省 SHALL 取**当前政策段**（`retired_at` 为空的最新版本）作为头条口径，并带 `version_seq` 与 `epoch_label`；显式请求全段（`version=all`）时 SHALL 返回跨段合计并标注 `cross_epoch: true`。样本门槛按过滤后的样本判定，MUST NOT 用其他政策段的样本补足。
 
 首个 SHALL 登记的切换点为 **2026-11-23 受众可执行性约束（不做空）**。其余候选切换点（11-06 决策契约修复、11-28 波动率自适应结算带宽）由登记任务核对部署记录后定夺，定夺依据 SHALL 写入登记的 note 字段。
 
@@ -27,26 +27,26 @@
 #### Scenario: 头条默认当前段
 
 - **GIVEN** 已登记两个政策段，前一段有 71 条方向结算、当前段方向结算为 0
-- **WHEN** 不带 `version_seq` 请求总览
-- **THEN** 胜率 SHALL 为 null、`sample_size` SHALL 为 0
+- **WHEN** 不带 `version` 请求总览
+- **THEN** 胜率 SHALL 为 null、`settled` SHALL 为 0
 - **AND** 响应 SHALL 带 `version_seq` 与 `epoch_label`
 
 #### Scenario: 显式全段标注跨段
 
 - **GIVEN** 同上
-- **WHEN** 携带 `version_seq=all` 请求总览
+- **WHEN** 携带 `version=all` 请求总览
 - **THEN** SHALL 返回两段合计读数并标注 `cross_epoch: true`
 
 #### Scenario: 净值按段起算
 
 - **GIVEN** 已登记两个政策段
-- **WHEN** 不带 `version_seq` 请求组合净值曲线
+- **WHEN** 不带 `version` 请求组合净值曲线
 - **THEN** 曲线 SHALL 只含当前段观点，起点 SHALL 为当前段首个入场日
-- **AND** 携带 `version_seq=all` 时 SHALL 标注 `cross_epoch: true`
+- **AND** 携带 `version=all` 时 SHALL 标注 `cross_epoch: true`
 
 ### Requirement: 未及持仓样本单列
 
-superseded 结算中退出日与入场日为同一交易日（持仓 0 天、退出价即入场价）的观点 SHALL 归入独立终态 `not_held`（同族先例 `duplicate_of_day`：无结算读数、不计统计分母），MUST NOT 记为 `resolved_neutral`，MUST NOT 进入胜率分母、中性带计数、回避判定或校准分桶；`raw_return` / `excess_return` SHALL 为 NULL。总览 SHALL 以 `not_held` 计数单列披露，该计数 MUST NOT 并入 `sample_size`。
+superseded 结算中退出日与入场日为同一交易日（持仓 0 天、退出价即入场价）的观点 SHALL 归入独立终态 `not_held`（同族先例 `duplicate_of_day`：无结算读数、不计统计分母），MUST NOT 记为 `resolved_neutral`，MUST NOT 进入胜率分母、中性带计数、回避判定或校准分桶；`raw_return` / `excess_return` SHALL 为 NULL。总览 SHALL 以 `not_held` 计数单列披露，该计数 MUST NOT 并入统计分母（胜率 / `settled`）。
 
 该终态 SHALL 仅由「持仓 0 天」这一确定性事实触发；持仓 ≥ 1 个交易日的 superseded 观点维持既有结算数学（update-superseded-excess）不变。存量已记为 `resolved_neutral` 且 `resolution_rule='superseded'`、退出价等于结算入场价的观点，统计读取时 SHALL 按同一判据排除，历史行 MUST NOT 回改。
 

@@ -4,7 +4,7 @@
 
 ### Requirement: 成绩单按政策段与轨道取样本
 
-观点线成绩单的样本集 SHALL 支持 `version_seq` 与 `analysis_track` 过滤；缺省取当前政策段的全部轨道，并在输出中标注 `version_seq` 与 `epoch_label`；显式请求全段时 SHALL 标注 `cross_epoch: true`。四槽读数的样本门槛按过滤后的样本判定，MUST NOT 用其他政策段或轨道的样本补足；政策段登记未启用时输出 SHALL 带 `epochs_registered: false`。
+观点线成绩单的样本集 SHALL 支持政策段过滤（查询参数 `version`：整数段号或 `all`）与 `analysis_track` 过滤；缺省取当前政策段的全部轨道，并在输出中标注 `version_seq` 与 `epoch_label`；显式请求全段时 SHALL 标注 `cross_epoch: true`。四槽读数的样本门槛按过滤后的样本判定，MUST NOT 用其他政策段或轨道的样本补足；政策段登记未启用时输出 SHALL 带 `epochs_registered: false`。
 
 #### Scenario: 当前段样本不足置空
 
