@@ -169,6 +169,19 @@ def persist_prediction_from_accumulated(
             },
             status=status,
         )
+        # fix-analysis-pipeline-gaps 12.x：数据缺口申诉账本（确定性抽取分句；fail-open）
+        try:
+            from finance_agent.outcome.data_gap_ledger import record_data_gap_claims
+
+            record_data_gap_claims(
+                session_id=session_id,
+                symbol=symbol,
+                decision_date=_now_iso()[:10],
+                inaction_reason=decision.get("inaction_reason"),
+                reasoning=decision.get("reasoning"),
+            )
+        except Exception:  # noqa: BLE001 - 抽取异常不阻断决策落库
+            logger.warning("数据缺口账本落账失败（不阻断落库）", exc_info=True)
         logger.info("prediction 已落库: %s %s status=%s", stock_code, action, status)
     except Exception:  # noqa: BLE001 - 旁路铁律:失败仅 ERROR 不阻断业务
         logger.exception("prediction 落库失败(不阻断业务)")

@@ -257,7 +257,8 @@ def reconcile_pool_analysis_runs(
                 rows = [
                     dict(r)
                     for r in conn.execute(
-                        "SELECT trade_date, symbol, session_id, status FROM pool_analysis_runs"
+                        "SELECT trade_date, symbol, session_id, status, pool"
+                        " FROM pool_analysis_runs"
                     ).fetchall()
                 ]
         else:
@@ -279,6 +280,18 @@ def reconcile_pool_analysis_runs(
             record_pool_analysis_run(
                 run_day, row["symbol"], session_id, mapped, error, db_path=db_path
             )
+            if mapped == "completed":
+                try:
+                    _record_completed_verdict(
+                        run_day,
+                        str(row["symbol"]),
+                        session_id,
+                        session=session,
+                        pool=str(row.get("pool") or "main"),
+                        db_path=db_path,
+                    )
+                except Exception:  # noqa: BLE001 - 前向记账失败不阻断对账
+                    logger.warning("池分析裁决前向记账失败（忽略）", exc_info=True)
             healed += 1
     except Exception:  # noqa: BLE001 - 对账失败不阻断编排
         logger.exception("池分析运行行对账失败（忽略）")
@@ -286,6 +299,44 @@ def reconcile_pool_analysis_runs(
     if healed:
         logger.warning("池分析运行行对账回写 %d 条（%s）", healed, trade_date)
     return healed
+
+
+# ── fix-analysis-pipeline-gaps 13.x：池分析裁决前向记账（纯观测）──────────────
+def _record_completed_verdict(
+    run_day: str,
+    symbol: str,
+    session_id: str,
+    *,
+    session: dict[str, Any],
+    pool: str,
+    db_path: str | Path | None,
+) -> None:
+    """已完成池分析会话 → 前向记账行（终稿 buy → pass；其余 → reject）。"""
+    import json
+
+    raw = session.get("final_trade_decision")
+    decision = (json.loads(raw) if raw.strip() else None) if isinstance(raw, str) else raw
+    if not isinstance(decision, dict) or not decision.get("action"):
+        return
+    from finance_agent.screening.store import list_selection_pool
+    from finance_agent.screening.verdict_forward import record_verdict_forward
+
+    meta: dict[str, Any] = {}
+    try:
+        pool_rows = list_selection_pool(run_day, db_path=db_path, pool=pool)
+        meta = next((r for r in pool_rows if str(r.get("symbol")) == str(symbol)), {})
+    except Exception:  # noqa: BLE001 - 池行不可得：rank/在榜天数留空不阻断
+        meta = {}
+    record_verdict_forward(
+        run_day,
+        symbol,
+        pool=pool,
+        rank=meta.get("rank"),
+        consecutive_days=meta.get("consecutive_days"),
+        action=str(decision["action"]),
+        session_id=session_id,
+        db_path=db_path,
+    )
 
 
 def _accept_batch_date(batch_date: str, day: str, calendar: list[str] | None) -> bool:

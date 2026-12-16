@@ -3691,6 +3691,23 @@ async def screening_forward_scorecard(
     return await asyncio.to_thread(_screening_forward_payload, pool, horizon, clamped)
 
 
+@app.get("/api/screening/pool-verdict-forward")
+async def screening_pool_verdict_forward(
+    pool: ScreeningPoolTier = "main",
+    horizon: int = 1,
+) -> dict[str, Any]:
+    """池分析裁决前向记账（fix-analysis-pipeline-gaps 13.x）：pass/reject 前向读数。
+
+    只读（零 LLM、零写操作）；horizon 仅接受 1/5/20；样本 < 30/组 → 差值 null +
+    ``insufficient_sample``。纯观测——不改变选样/裁决/结算行为。
+    """
+    if horizon not in (1, 5, 20):
+        raise HTTPException(status_code=422, detail="horizon 必须是 (1, 5, 20)")
+    from finance_agent.screening.verdict_forward import aggregate_pool_verdict_forward
+
+    return await asyncio.to_thread(aggregate_pool_verdict_forward, pool, horizon)
+
+
 def _screening_freshness_removals(
     pool_rows: list[dict[str, Any]], batch_date: str | None
 ) -> list[dict[str, Any]]:
