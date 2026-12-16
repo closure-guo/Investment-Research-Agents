@@ -19,7 +19,7 @@
 - [x] 1.5 失败测试：观点线成绩单按政策段取样本，样本门槛按过滤后判定
 - [x] 1.6 实现 1.1–1.5 对应的登记、回填、过滤与披露
 - [x] 1.7 回填脚本（`scripts/backfill_policy_epochs.py`）：dry-run 输出各段计数，备份先行，审计日志留痕
-- [ ] 1.8 前端：战绩页政策段切换与跨段标注
+- [x] 1.8 前端：战绩页政策段切换与跨段标注
 
 ## 2. P0-B 未及持仓样本单列（track-record）
 
@@ -27,7 +27,7 @@
 - [x] 2.2 失败测试：持仓 ≥ 1 个交易日的 superseded 观点结算行为不变
 - [x] 2.3 失败测试：存量「`resolved_neutral` + `superseded` + 退出价 = 结算入场价」的行在统计读取时排除且库内状态不变
 - [x] 2.4 实现新终态 `not_held`、读取时排除、总览 `not_held` 计数
-- [ ] 2.5 前端：观点日志「未及持仓」状态标签与筛选
+- [x] 2.5 前端：观点日志「未及持仓」状态标签与筛选
 
 ## 3. P0-C supersede 结算行情新鲜度门（track-record）
 
@@ -44,14 +44,14 @@
 - [x] 4.3 `TradeDecision` 增加可选字段 `avoidance_basis`（枚举校验，非法值归 `other`）
 - [ ] 4.4 risk_judge 提示词增加申报条款（权威源 `src/finance_agent/prompts/`），执行 `uv run python scripts/deploy_prompts.py`
 - [x] 4.5 实现分桶统计与 API
-- [ ] 4.6 前端：回避依据分桶表
+- [x] 4.6 前端：回避依据分桶表
 
 ## 5. P0-E 观点分析轨道标签（track-record）
 
 - [x] 5.1 失败测试：`auto_pool` / `auto_pool_microcap` → `pool_factor`，其余 → `user`，随快照冻结
 - [x] 5.2 失败测试：列表按 `analysis_track` 过滤；总览 / 净值 / 成绩单按轨道取样本并标注
 - [x] 5.3 实现映射、过滤与存量回填（按会话 `source`）
-- [ ] 5.4 前端：轨道过滤与标注
+- [x] 5.4 前端：轨道过滤与标注
 
 ## 6. P0-F 切片维度数据源（track-record-segments）
 
@@ -59,14 +59,14 @@
 - [x] 6.2 失败测试：市值入库冻结，取数失败置 NULL 且不回填
 - [x] 6.3 实现行业数据源接入；`INDUSTRY_MAP` 退为显式传入的测试替身
 - [x] 6.4 实现市值入库冻结（数据源与口径按 0.4 登记）
-- [ ] 6.5 前端：切片「未知」占比披露
+- [x] 6.5 前端：切片「未知」占比披露
 
 ## 7. P0-G 置信度诊断与信号强度门（track-record-calibration / decision-outcome）
 
 - [x] 7.1 失败测试：`confidence_usable` 的 `false` / `true` / `null` 三态与 `reason`
 - [x] 7.2 失败测试：Signal `strength` 与 `strength_source` 四个场景（不可用 / 可用 / 样本不足 / 读取失败）
 - [x] 7.3 实现诊断、Brier 加注与信号强度门（带开关）
-- [ ] 7.4 前端：校准页加注
+- [x] 7.4 前端：校准页加注
 
 ## 8. P1 池内重分析节流（stock-screening）
 
@@ -94,7 +94,7 @@
 - [x] 11.1 失败测试：`fund_manager_review` 四个场景，路由不变
 - [x] 11.2 实现记账
 - [x] 11.3 失败测试 + 实现：日聚合与运维只读端点
-- [ ] 11.4 前端：daily-ops 面板展示 FM 决策分布
+- [x] 11.4 前端：daily-ops 面板展示 FM 决策分布
 - [ ] 11.5 人工抽验：抽 30 条 `approve_with_unused_return`，逐条终裁 FM reasoning 是否实质回应缺口，为 G2 提供依据
 
 ## 12. P2-D 数据缺口申诉账本（analyst-data-sources）
@@ -109,7 +109,7 @@
 - [x] 13.1 失败测试：完成会话落账（幂等，以最新完成会话为准）
 - [x] 13.2 失败测试：前向收益补算与未到期置空；只读端点四格读数与样本不足置空
 - [x] 13.3 实现落账、日批补算、只读端点
-- [ ] 13.4 前端：`/screening` 面板展示 pass / reject 前向读数
+- [x] 13.4 前端：`/screening` 面板展示 pass / reject 前向读数
 - [x] 13.5 把 G1 判据登记到 `docs/evals/metrics.md` 时间线，首个 T+20 读数日到期复盘
 
 ## 14. P3 价位校验非价格记号新变体（price-level-tooling，既有规范下的缺陷）

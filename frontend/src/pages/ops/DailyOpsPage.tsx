@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { Button } from '../../components/ui/button'
 import { PageShellD, type ShellBatch } from '../../components/shells/PageShellD'
 import { StatusBadge } from '../../components/StatusBadge'
+import { FmReviewCard } from './FmReviewCard'
 import type { StatusKey } from '../../design/tokens'
 import type { OpsJobStatus, OpsJobsResponse, OpsRun, ScreeningBatch } from '../../types'
 
@@ -487,6 +488,7 @@ export function DailyOpsPage({ onBack, onOpenEvalOps }: { onBack: () => void; on
       ) : (
         <>
           <DailyBriefCard brief={brief} state={briefState} />
+          <FmReviewCard />
           <PageShellD
             batches={shellBatches}
             loading={jobs === null}

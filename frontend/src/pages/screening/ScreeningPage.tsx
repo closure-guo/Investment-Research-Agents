@@ -4,6 +4,7 @@ import { Button } from '../../components/ui/button'
 import { EventWatchlistCard } from './EventWatchlistCard'
 import { FactorSignalCard } from './FactorSignalCard'
 import { L2ForwardScorecardCard } from './L2ForwardScorecardCard'
+import { PoolVerdictForwardCard } from './PoolVerdictForwardCard'
 import { MarketRegimeCard } from './MarketRegimeCard'
 import type {
   ScreeningAnalyzeResponse,
@@ -546,6 +547,7 @@ export function ScreeningPage({
         {/* ③ 上下文卡片：L2 前向记账 → 市场温度计 → 因子信号 → 事件观察。
             它们是解释池子的上下文，排在主体之下；事件清单自带固定高度滚动框。 */}
         <L2ForwardScorecardCard poolTier={poolTier} />
+        <PoolVerdictForwardCard poolTier={poolTier} />
         <MarketRegimeCard />
         {poolTier === 'main' && data?.factor_signal && <FactorSignalCard signal={data.factor_signal} />}
         <EventWatchlistCard queue={queue} onAnalysisStarted={startPolling} />
