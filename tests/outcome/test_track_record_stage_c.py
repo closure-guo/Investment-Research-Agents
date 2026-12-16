@@ -264,10 +264,16 @@ class TestSegments:
         assert by["61天+"].sample_size == 0
 
     def test_industry_map_and_unknown(self):
-        dim = segment_by_industry(_seg_preds())
+        dim = segment_by_industry(_seg_preds(), industry_map={"600519": "白酒"})
         by = {b.name: b for b in dim.buckets}
         assert by["白酒"].sample_size == 2
         assert by["未知"].sample_size == 1
+
+    def test_industry_default_has_no_hardcoded_map(self):
+        dim = segment_by_industry(_seg_preds())
+        by = {b.name: b for b in dim.buckets}
+        assert by["未知"].sample_size == 3
+        assert dim.unknown_ratio == 1.0 and dim.coverage_insufficient is True
 
     def test_market_cap_buckets(self):
         dim = segment_by_market_cap(
@@ -334,7 +340,7 @@ class TestSegments:
                 "excess_return": -0.2,
             },
         ]
-        dim = segment_by_industry(preds)
+        dim = segment_by_industry(preds, industry_map={"600519": "白酒"})
         bucket = {b.name: b for b in dim.buckets}["白酒"]
         assert bucket.sample_size == 5  # 计数/分桶分母保留全量
         assert bucket.win_rate == 0.5  # 1 win / (1 win + 1 loss)
@@ -352,7 +358,7 @@ class TestSegments:
                 "excess_return": 0.5,
             }
         ]
-        dim = segment_by_industry(preds)
+        dim = segment_by_industry(preds, industry_map={"600519": "白酒"})
         bucket = {b.name: b for b in dim.buckets}["白酒"]
         assert bucket.win_rate is None and bucket.avg_excess is None
         assert bucket.sample_size == 1
@@ -390,6 +396,9 @@ def test_api_calibration(monkeypatch, tmp_path):
 
 def test_api_segments(monkeypatch, tmp_path):
     db = _use_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "finance_agent.api._load_segment_industry_map", lambda: {"600519": "白酒"}
+    )
     _insert(db)
     data = TestClient(app).get("/api/v1/track-record/segments").json()
     dims = {d["dimension"]: d for d in data["dimensions"]}

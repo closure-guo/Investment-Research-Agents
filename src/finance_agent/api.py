@@ -2877,6 +2877,9 @@ async def track_record_calibration() -> dict[str, Any]:
         "buckets": result.buckets,
         "brier": result.brier,
         "sample_size": result.sample_size,
+        "width": result.width,
+        "confidence_usable": result.width.get("confidence_usable"),
+        "brier_note": result.brier_note,
         "as_of": _track_as_of(),
         "disclaimer": _DISCLAIMER,
     }
@@ -2922,22 +2925,47 @@ async def track_record_significance() -> dict[str, Any]:
     }
 
 
+def _load_segment_industry_map() -> dict[str, str]:
+    """行业切片映射：market_snapshot.security_master.industry_l1（申万一级，PR #652）。
+
+    fix-analysis-pipeline-gaps 6.x：快照不可读/无表 → 空映射（全部归「未知」并
+    由 unknown_ratio / coverage_insufficient 如实披露），MUST NOT 回退硬编码表。
+    """
+    try:
+        from finance_agent.data.snapshot import get_security_master
+
+        master = get_security_master()
+    except Exception:  # noqa: BLE001 - 快照不可得按缺映射降级
+        return {}
+    out: dict[str, str] = {}
+    for code, row in master.items():
+        ind = row.get("industry_l1") if isinstance(row, dict) else None
+        if ind:
+            out[str(code)] = str(ind)
+    return out
+
+
 @app.get("/api/v1/track-record/segments")
 async def track_record_segments() -> dict[str, Any]:
     """add-track-record-stage-c:四维切片指标（持有期/行业/市值/市场环境）。
 
     市值与市场环境需外部数据（市值快照/基准均线），当前无数据时对应桶归
-    「未知」并如实标注——不伪造数据。
+    「未知」并如实标注——不伪造数据。fix-analysis-pipeline-gaps 6.x：行业取
+    申万一级（security_master.industry_l1）、市值取观点入库冻结值；每维输出
+    unknown_ratio 与 coverage_insufficient（未知占比超阈值 → 不作有效切片结论）。
     """
     preds = await asyncio.to_thread(list_predictions, limit=10000)
+    industry_map = await asyncio.to_thread(_load_segment_industry_map)
 
     def _run() -> list[dict[str, Any]]:
-        dims = segment_all(preds)
+        dims = segment_all(preds, industry_map=industry_map)
         return [
             {
                 "dimension": d.dimension,
                 "total": d.total,
                 "settled": d.settled,
+                "unknown_ratio": d.unknown_ratio,
+                "coverage_insufficient": d.coverage_insufficient,
                 "buckets": [
                     {
                         "name": b.name,

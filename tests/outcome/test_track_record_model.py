@@ -485,6 +485,7 @@ def test_avoidance_stats_empty_is_none(db):
         "avoidance_neutral": 0,
         "settled": 0,
         "avoidance_rate": None,
+        "by_basis": [],
     }
 
 

@@ -55,17 +55,17 @@
 
 ## 6. P0-F 切片维度数据源（track-record-segments）
 
-- [ ] 6.1 失败测试：行业取 `security_master.industry_l1`，缺失归「未知」并计入 `unknown_ratio`，超阈值带 `coverage_insufficient`
-- [ ] 6.2 失败测试：市值入库冻结，取数失败置 NULL 且不回填
-- [ ] 6.3 实现行业数据源接入；`INDUSTRY_MAP` 退为显式传入的测试替身
-- [ ] 6.4 实现市值入库冻结（数据源与口径按 0.4 登记）
+- [x] 6.1 失败测试：行业取 `security_master.industry_l1`，缺失归「未知」并计入 `unknown_ratio`，超阈值带 `coverage_insufficient`
+- [x] 6.2 失败测试：市值入库冻结，取数失败置 NULL 且不回填
+- [x] 6.3 实现行业数据源接入；`INDUSTRY_MAP` 退为显式传入的测试替身
+- [x] 6.4 实现市值入库冻结（数据源与口径按 0.4 登记）
 - [ ] 6.5 前端：切片「未知」占比披露
 
 ## 7. P0-G 置信度诊断与信号强度门（track-record-calibration / decision-outcome）
 
-- [ ] 7.1 失败测试：`confidence_usable` 的 `false` / `true` / `null` 三态与 `reason`
-- [ ] 7.2 失败测试：Signal `strength` 与 `strength_source` 四个场景（不可用 / 可用 / 样本不足 / 读取失败）
-- [ ] 7.3 实现诊断、Brier 加注与信号强度门（带开关）
+- [x] 7.1 失败测试：`confidence_usable` 的 `false` / `true` / `null` 三态与 `reason`
+- [x] 7.2 失败测试：Signal `strength` 与 `strength_source` 四个场景（不可用 / 可用 / 样本不足 / 读取失败）
+- [x] 7.3 实现诊断、Brier 加注与信号强度门（带开关）
 - [ ] 7.4 前端：校准页加注
 
 ## 8. P1 池内重分析节流（stock-screening）

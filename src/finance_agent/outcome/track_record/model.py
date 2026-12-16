@@ -55,7 +55,10 @@ CREATE TABLE IF NOT EXISTS predictions (
   session_id        TEXT,
   lane              TEXT NOT NULL DEFAULT 'main',
   trigger_high      REAL,
-  trigger_low       REAL
+  trigger_low       REAL,
+  avoidance_basis   TEXT,
+  analysis_track    TEXT,
+  market_cap        REAL
 );
 CREATE INDEX IF NOT EXISTS idx_predictions_status ON predictions(status);
 CREATE INDEX IF NOT EXISTS idx_predictions_symbol ON predictions(symbol);
@@ -93,6 +96,8 @@ _FROZEN_FIELDS = (
     "avoidance_basis",
     # fix-analysis-pipeline-gaps 5.x：分析轨道入库即冻结
     "analysis_track",
+    # fix-analysis-pipeline-gaps 6.x：入库冻结市值（亿元）
+    "market_cap",
 )
 _MUTABLE_FIELDS = (
     "status",
@@ -233,6 +238,7 @@ def init_track_record_tables(db_path: str | Path | None = None) -> None:
         _migrate_agent_epoch_column(conn)
         _migrate_avoidance_basis_column(conn)
         _migrate_analysis_track_column(conn)
+        _migrate_market_cap_column(conn)
         conn.commit()
     finally:
         conn.close()
@@ -366,6 +372,17 @@ _ANALYSIS_TRACK_COLUMN = (
 def _migrate_analysis_track_column(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
     for col, ddl in _ANALYSIS_TRACK_COLUMN:
+        if col not in cols:
+            conn.execute(ddl)
+
+
+# ── fix-analysis-pipeline-gaps 6.x：predictions.market_cap 入库冻结市值（亿元）──
+_MARKET_CAP_COLUMN = (("market_cap", "ALTER TABLE predictions ADD COLUMN market_cap REAL"),)
+
+
+def _migrate_market_cap_column(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+    for col, ddl in _MARKET_CAP_COLUMN:
         if col not in cols:
             conn.execute(ddl)
 
@@ -1199,8 +1216,8 @@ def insert_prediction(
                  rationale_snapshot, langfuse_trace_id, status, created_at, updated_at,
                  resolution_rule, version_seq, snapshot_hash,
                  session_id, lane, trigger_high, trigger_low, avoidance_basis,
-                 analysis_track
-               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 analysis_track, market_cap
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 prediction_id,
                 record["source_type"],
@@ -1228,6 +1245,7 @@ def insert_prediction(
                 record.get("trigger_low"),
                 record.get("avoidance_basis"),
                 record.get("analysis_track"),
+                record.get("market_cap"),
             ),
         )
         conn.commit()
@@ -1778,8 +1796,8 @@ def avoidance_stats(
         losses = int(counts.get("avoidance_loss", 0))
         settled = wins + losses
         bucket_rows = conn.execute(
-            "SELECT COALESCE(NULLIF(avoidance_basis,''),'other') AS basis, avoidance_status, COUNT(*)"
-            f" FROM predictions WHERE avoidance_status IS NOT NULL{cond} GROUP BY 1, 2",  # noqa: S608
+            "SELECT COALESCE(NULLIF(avoidance_basis,''),'other') AS basis, avoidance_status, COUNT(*)"  # noqa: S608
+            f" FROM predictions WHERE avoidance_status IS NOT NULL{cond} GROUP BY 1, 2",
             params,
         ).fetchall()
         buckets: dict[str, dict[str, int]] = {}

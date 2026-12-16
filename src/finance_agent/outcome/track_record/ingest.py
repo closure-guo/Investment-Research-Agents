@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from finance_agent.models import AVOIDANCE_BASIS_VALUES, price_polarity
@@ -82,6 +83,17 @@ def persist_prediction_from_accumulated(
             entry_price = float(quote_price)
         elif kline_close is not None:
             entry_price = float(kline_close)
+        # fix-analysis-pipeline-gaps 6.x：总市值（亿元）入库冻结（quote.market_cap 为元 →
+        # ÷1e8；缺失/非法 → NULL，事后不回填）
+        raw_market_cap = (accumulated.get("stock_quote") or {}).get("market_cap")
+        market_cap: float | None = None
+        if (
+            isinstance(raw_market_cap, (int, float))
+            and not isinstance(raw_market_cap, bool)
+            and math.isfinite(float(raw_market_cap))
+            and float(raw_market_cap) > 0
+        ):
+            market_cap = round(float(raw_market_cap) / 1e8, 4)
         status = "open"
         resolution_rule = None
         if entry_price is None:
@@ -135,6 +147,8 @@ def persist_prediction_from_accumulated(
                 "avoidance_basis": avoidance_basis,
                 # fix-analysis-pipeline-gaps 5.x：分析轨道（pool_factor / user）
                 "analysis_track": analysis_track,
+                # fix-analysis-pipeline-gaps 6.x：入库冻结市值（亿元）
+                "market_cap": market_cap,
                 "langfuse_trace_id": accumulated.get("langfuse_trace_id"),
                 # add-watch-trigger-tracking：会话关联 + watch 双向触发位（写入即冻结）。
                 # 触发位仅取终稿决策结构化字段；不解析 reeval_triggers 自由文本。

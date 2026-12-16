@@ -22,7 +22,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -32,6 +34,8 @@ from finance_agent.execution.contracts import parse_first_batch_ratio, parse_pos
 from finance_agent.execution.hysteresis import apply_signal_hysteresis
 from finance_agent.execution.store import record_hysteresis_event, record_signal
 from finance_agent.outcome.track_record.judgment import DEFAULT_HORIZON_DAYS
+
+logger = logging.getLogger(__name__)
 
 SignalDirection = Literal["long", "flat"]
 
@@ -67,6 +71,39 @@ class Signal:
     trigger_high: float | None = None
     position_tier: str | None = None
     exit_first_batch_ratio: float | None = None
+    # fix-analysis-pipeline-gaps 7.x：强度来源（confidence / fixed_neutral）
+    strength_source: str = "confidence"
+
+
+def _load_confidence_usable() -> bool | None:
+    """读取置信度可用性判定（track-record-calibration 宽度诊断）；判不了 → None。
+
+    取 predictions 最近窗口（list_predictions 缺省 created_at DESC 最近在前）。
+    样本不足时诊断本身返回 None → 调用方维持 strength=confidence。
+    """
+    from finance_agent.outcome.track_record.calibration import confidence_width_diagnostic
+    from finance_agent.outcome.track_record.model import list_predictions
+
+    preds = list_predictions(limit=10000)
+    return confidence_width_diagnostic(preds).get("confidence_usable")
+
+
+def _confidence_strength_gate() -> tuple[float, str]:
+    """可用性门：判定 False → 中性常量 0.5（fixed_neutral）；否则维持 confidence。
+
+    读取失败 fail-open（记 WARN 日志，MUST NOT 阻断信号生成）；开关
+    CONFIDENCE_STRENGTH_GATE=0 可关闭（固定中性改写不生效）。
+    """
+    if os.getenv("CONFIDENCE_STRENGTH_GATE", "1") == "0":
+        return 0.5, "confidence"
+    try:
+        usable = _load_confidence_usable()
+    except Exception:  # noqa: BLE001 - fail-open：判定取数失败不影响信号生成
+        logger.warning("置信度可用性判定读取失败，维持 strength=confidence", exc_info=True)
+        return 0.5, "confidence"
+    if usable is False:
+        return 0.5, "fixed_neutral"
+    return 0.5, "confidence"
 
 
 def _coerce_strength(value: object) -> float:
@@ -136,6 +173,12 @@ def signal_from_decision(
     if not trade_date_text:
         raise SignalContractError("缺少必填字段: trade_date")
     strength = _coerce_strength(decision.get("confidence"))
+    strength_source = "confidence"
+    # fix-analysis-pipeline-gaps 7.x：置信度可用性门（判定 False → 中性常量 0.5）
+    gate_fixed, gate_source = _confidence_strength_gate()
+    if gate_source == "fixed_neutral":
+        strength = gate_fixed
+        strength_source = gate_source
 
     # 显式 direction 声明优先（spec 场景逐字）；否则由 action/sell_type 推导。
     # 申报了（非 None）但不是合法枚举字符串（含非字符串/空串）→ 拒收：静默回退
@@ -158,6 +201,7 @@ def signal_from_decision(
         trigger_high=_coerce_optional_price(decision.get("trigger_high")),
         position_tier=parse_position_tier(decision.get("position_tier")),
         exit_first_batch_ratio=parse_first_batch_ratio(decision.get("exit_schedule")),
+        strength_source=strength_source,
     )
 
 
