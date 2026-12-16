@@ -31,10 +31,10 @@
 
 ## 3. P0-C supersede 结算行情新鲜度门（track-record）
 
-- [ ] 3.1 核对 G8：`daily_marks` 是否以末 bar 盯市；若是，补 scenario 后再实施
-- [ ] 3.2 失败测试：末 bar 陈旧 → 跳过且 `skipped_stale_feed` 加 1、观点保持 `open`
-- [ ] 3.3 失败测试：末 bar 为结算日照常结算；日历不可得以创建日为界；空序列维持 `skipped`
-- [ ] 3.4 实现新鲜度门，摘要计数进 settle 作业输出
+- [x] 3.1 核对 G8：`daily_marks` 是否以末 bar 盯市；若是，补 scenario 后再实施（核对结论：marking 逐 bar 按自身日期落 mark、不以末 bar 冒充当日，无需补 scenario）
+- [x] 3.2 失败测试：末 bar 陈旧 → 跳过且 `skipped_stale_feed` 加 1、观点保持 `open`
+- [x] 3.3 失败测试：末 bar 为结算日照常结算；日历不可得以创建日为界；空序列维持 `skipped`
+- [x] 3.4 实现新鲜度门，摘要计数进 settle 作业输出
 - [ ] 3.5 验证：连续 3 个交易日 settle 作业的 `skipped_stale_feed` 计数与行情源末 bar 对照，结果落 `tests/validation/`
 
 ## 4. P0-D 回避依据分桶（track-record / 提示词）

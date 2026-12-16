@@ -54,6 +54,8 @@ def _insert(db, **over):
         "rationale_snapshot": {"action": "buy"},
         "created_at": "2026-09-01T10:00:00",
     }
+    if "created" in over:
+        over["created_at"] = over.pop("created")
     rec.update(over)
     return insert_prediction(rec, db_path=db)
 
