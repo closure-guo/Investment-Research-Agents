@@ -9,9 +9,10 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
-from finance_agent.models import price_polarity
+from finance_agent.models import AVOIDANCE_BASIS_VALUES, price_polarity
 from finance_agent.outcome.track_record.judgment import (
     DEFAULT_HORIZON_DAYS,
     direction_for_action,
@@ -49,6 +50,19 @@ def persist_prediction_from_accumulated(
         # sell+exit → neutral 走回避判定（离场后跑输 = 离场正确），根除记分卡与
         # 执行叙事反向；short 型与未申报维持 short
         direction = direction_for_action(action, decision.get("sell_type"))
+        # fix-analysis-pipeline-gaps 4.x：回避依据（仅中性/回避类观点；终稿未申报或
+        # 枚举外取值 → other，并保留终稿理由原文引用；不打回、不阻断落库）
+        avoidance_basis: str | None = None
+        avoidance_basis_excerpt: str | None = None
+        if direction == "neutral":
+            raw_basis = decision.get("avoidance_basis")
+            text_basis = raw_basis.strip() if isinstance(raw_basis, str) else ""
+            if text_basis in AVOIDANCE_BASIS_VALUES:
+                avoidance_basis = text_basis
+            else:
+                avoidance_basis = "other"
+                excerpt_src = decision.get("inaction_reason") or decision.get("reasoning") or ""
+                avoidance_basis_excerpt = str(excerpt_src)[:200] or None
         # 参考价护栏（incident 032 根因 B）：quote 与最近 K 线收盘交叉校验，
         # 偏离超阈值 → 拒绝采信 quote、降级 K 线收盘；K 线缺失无法校验 → 保留 quote + WARN。
         quote_price = (accumulated.get("stock_quote") or {}).get("price")
@@ -69,6 +83,17 @@ def persist_prediction_from_accumulated(
             entry_price = float(quote_price)
         elif kline_close is not None:
             entry_price = float(kline_close)
+        # fix-analysis-pipeline-gaps 6.x：总市值（亿元）入库冻结（quote.market_cap 为元 →
+        # ÷1e8；缺失/非法 → NULL，事后不回填）
+        raw_market_cap = (accumulated.get("stock_quote") or {}).get("market_cap")
+        market_cap: float | None = None
+        if (
+            isinstance(raw_market_cap, (int, float))
+            and not isinstance(raw_market_cap, bool)
+            and math.isfinite(float(raw_market_cap))
+            and float(raw_market_cap) > 0
+        ):
+            market_cap = round(float(raw_market_cap) / 1e8, 4)
         status = "open"
         resolution_rule = None
         if entry_price is None:
@@ -77,17 +102,21 @@ def persist_prediction_from_accumulated(
             )
         symbol = f"{stock_code}.SH" if str(stock_code).startswith("6") else f"{stock_code}.SZ"
         # lane 归属：按会话反查池（add-microcap-lane-analysis）——查不到回退 main，
-        # 反查失败不阻断落库（旁路铁律）。
+        # 反查失败不阻断落库（旁路铁律）。fix-analysis-pipeline-gaps 5.x：
+        # analysis_track 同源确定性映射（池会话 → pool_factor，其余 → user）。
         try:
             from finance_agent.screening.pool_analysis import (
                 POOL_MAIN,
                 get_pool_by_session,
             )
 
-            lane = get_pool_by_session(session_id) or POOL_MAIN
+            pool_of_session = get_pool_by_session(session_id)
+            lane = pool_of_session or POOL_MAIN
+            analysis_track = "pool_factor" if pool_of_session else "user"
         except Exception:  # noqa: BLE001 -- 旁路：归属失败不阻断业务落库
             logger.exception("lane 反查失败，回退 main")
             lane = POOL_MAIN
+            analysis_track = "user"
         insert_prediction(
             {
                 "source_type": "live",
@@ -113,7 +142,17 @@ def persist_prediction_from_accumulated(
                         "polarity": price_polarity(action, decision.get("sell_type")),
                     },
                     "declared_contract": _declared_contract(decision, action),
+                    "avoidance_basis_excerpt": avoidance_basis_excerpt,
+                    # fix-analysis-pipeline-gaps 9.x：滞回判定与增量申报核验随快照冻结
+                    "decision_hysteresis": accumulated.get("decision_hysteresis"),
+                    # fix-analysis-pipeline-gaps 11.x：FM 审批结论确定性记账随快照冻结
+                    "fund_manager_review": accumulated.get("fund_manager_review"),
                 },
+                "avoidance_basis": avoidance_basis,
+                # fix-analysis-pipeline-gaps 5.x：分析轨道（pool_factor / user）
+                "analysis_track": analysis_track,
+                # fix-analysis-pipeline-gaps 6.x：入库冻结市值（亿元）
+                "market_cap": market_cap,
                 "langfuse_trace_id": accumulated.get("langfuse_trace_id"),
                 # add-watch-trigger-tracking：会话关联 + watch 双向触发位（写入即冻结）。
                 # 触发位仅取终稿决策结构化字段；不解析 reeval_triggers 自由文本。
@@ -130,6 +169,19 @@ def persist_prediction_from_accumulated(
             },
             status=status,
         )
+        # fix-analysis-pipeline-gaps 12.x：数据缺口申诉账本（确定性抽取分句；fail-open）
+        try:
+            from finance_agent.outcome.data_gap_ledger import record_data_gap_claims
+
+            record_data_gap_claims(
+                session_id=session_id,
+                symbol=symbol,
+                decision_date=_now_iso()[:10],
+                inaction_reason=decision.get("inaction_reason"),
+                reasoning=decision.get("reasoning"),
+            )
+        except Exception:  # noqa: BLE001 - 抽取异常不阻断决策落库
+            logger.warning("数据缺口账本落账失败（不阻断落库）", exc_info=True)
         logger.info("prediction 已落库: %s %s status=%s", stock_code, action, status)
     except Exception:  # noqa: BLE001 - 旁路铁律:失败仅 ERROR 不阻断业务
         logger.exception("prediction 落库失败(不阻断业务)")

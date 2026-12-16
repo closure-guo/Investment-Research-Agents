@@ -475,7 +475,7 @@ export interface DecisionStats {
 // avoidance = neutral 观点回避判定的生命周期终态（细粒度结果 avoidance_win/loss/neutral 在
 // avoidance_status 列，不进胜率）——update-decision-settlement-contract
 // duplicate_of_day = 同日重复观点关闭终态，无结算读数、不计统计分母——add-prediction-pool-integrity
-export type PredictionStatus = 'open' | 'resolved_win' | 'resolved_loss' | 'resolved_neutral' | 'avoidance' | 'unresolvable' | 'duplicate_of_day'
+export type PredictionStatus = 'open' | 'resolved_win' | 'resolved_loss' | 'resolved_neutral' | 'avoidance' | 'unresolvable' | 'duplicate_of_day' | 'not_held'
 export type PredictionDirection = 'long' | 'short' | 'neutral'
 
 // 观点记录（GET /api/v1/track-record/predictions 返回项）
@@ -529,12 +529,24 @@ export interface TrackRecordPortfolio {
 }
 
 // neutral 回避正确率读数（avoidance_stats() 形状：win/(win+loss) 口径，settled 为分母）
+export interface AvoidanceBasisBucket {
+  basis: string
+  settled: number
+  avoidance_win: number
+  avoidance_loss: number
+  avoidance_neutral: number
+  avoidance_rate: number | null
+  insufficient_sample: boolean
+}
+
 export interface TrackRecordAvoidance {
   avoidance_win: number
   avoidance_loss: number
   avoidance_neutral: number
   settled: number
   avoidance_rate: number | null
+  // fix-analysis-pipeline-gaps 4.x：回避依据分桶（可选以容忍旧后端）
+  by_basis?: AvoidanceBasisBucket[]
 }
 
 // 三口径净值块（add-paper-broker B3 → update-track-record-executable-caliber）：
@@ -673,6 +685,11 @@ export interface TrackRecordOverview {
   continuous?: TrackRecordContinuous
   baseline?: TrackRecordBaseline
   band?: TrackRecordBand
+  // fix-analysis-pipeline-gaps 1.x/5.x：政策段披露与轨道过滤（可选以容忍旧后端）
+  epochs_registered?: boolean
+  cross_epoch?: boolean
+  epoch_label?: string | null
+  analysis_track?: string | null
 }
 
 // 净值曲线点（add-track-record-stage-b）
@@ -781,12 +798,27 @@ export interface CalibrationBucket {
 }
 
 // 校准响应
+export interface CalibrationWidthDiagnostic {
+  sample_size: number
+  p10: number | null
+  p50: number | null
+  p90: number | null
+  share_high: number | null
+  share_low: number | null
+  confidence_usable: boolean | null
+  reason: string[]
+}
+
 export interface CalibrationResponse {
   buckets: CalibrationBucket[]
   brier: number | null
   sample_size: number
   as_of: string
   disclaimer: string
+  // fix-analysis-pipeline-gaps 7.x（可选以容忍旧后端）
+  width?: CalibrationWidthDiagnostic
+  confidence_usable?: boolean | null
+  brier_note?: string | null
 }
 
 // 切片桶（add-track-record-stage-c）
@@ -804,6 +836,9 @@ export interface SegmentDimension {
   total: number
   settled: number
   buckets: SegmentBucket[]
+  // fix-analysis-pipeline-gaps 6.x：未知占比与覆盖不足标注
+  unknown_ratio?: number | null
+  coverage_insufficient?: boolean
 }
 
 // 切片响应

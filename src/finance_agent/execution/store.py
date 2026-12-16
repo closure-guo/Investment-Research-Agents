@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS signals (
   entry_price  REAL,
   trigger_high REAL,
   position_tier TEXT,
-  exit_first_batch_ratio REAL
+  exit_first_batch_ratio REAL,
+  strength_source TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_signals_symbol_created
   ON signals (symbol, created_at);
@@ -129,11 +130,13 @@ _SIGNAL_COLUMNS = (
     "trigger_high",
     "position_tier",
     "exit_first_batch_ratio",
+    "strength_source",
 )
 
 _SELECT_SIGNALS = (
     "SELECT signal_id, symbol, direction, strength, horizon_days, source, decision_id,"
-    " created_at, entry_price, trigger_high, position_tier, exit_first_batch_ratio"
+    " created_at, entry_price, trigger_high, position_tier, exit_first_batch_ratio,"
+    " strength_source"
     " FROM signals"
 )
 
@@ -145,6 +148,7 @@ _SIGNAL_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("trigger_high", "REAL"),
     ("position_tier", "TEXT"),
     ("exit_first_batch_ratio", "REAL"),
+    ("strength_source", "TEXT"),
 )
 
 
@@ -193,8 +197,8 @@ def record_signal(signal: Signal, *, db_path: str | Path | None = None) -> None:
             """INSERT INTO signals
                  (signal_id, symbol, direction, strength, horizon_days, source,
                   decision_id, created_at, entry_price, trigger_high, position_tier,
-                  exit_first_batch_ratio)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  exit_first_batch_ratio, strength_source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(signal_id) DO UPDATE SET
                  symbol=excluded.symbol,
                  direction=excluded.direction,
@@ -206,7 +210,8 @@ def record_signal(signal: Signal, *, db_path: str | Path | None = None) -> None:
                  entry_price=excluded.entry_price,
                  trigger_high=excluded.trigger_high,
                  position_tier=excluded.position_tier,
-                 exit_first_batch_ratio=excluded.exit_first_batch_ratio""",
+                 exit_first_batch_ratio=excluded.exit_first_batch_ratio,
+                 strength_source=excluded.strength_source""",
             (
                 signal.signal_id,
                 signal.symbol,
@@ -220,6 +225,7 @@ def record_signal(signal: Signal, *, db_path: str | Path | None = None) -> None:
                 signal.trigger_high,
                 signal.position_tier,
                 signal.exit_first_batch_ratio,
+                signal.strength_source,
             ),
         )
         conn.commit()
@@ -268,6 +274,7 @@ def list_signals(
             trigger_high=row["trigger_high"],
             position_tier=row["position_tier"],
             exit_first_batch_ratio=row["exit_first_batch_ratio"],
+            strength_source=str(row["strength_source"] or "confidence"),
         )
         for row in rows
     ]

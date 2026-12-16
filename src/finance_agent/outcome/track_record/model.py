@@ -15,7 +15,7 @@ import os
 import sqlite3
 import statistics
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +55,10 @@ CREATE TABLE IF NOT EXISTS predictions (
   session_id        TEXT,
   lane              TEXT NOT NULL DEFAULT 'main',
   trigger_high      REAL,
-  trigger_low       REAL
+  trigger_low       REAL,
+  avoidance_basis   TEXT,
+  analysis_track    TEXT,
+  market_cap        REAL
 );
 CREATE INDEX IF NOT EXISTS idx_predictions_status ON predictions(status);
 CREATE INDEX IF NOT EXISTS idx_predictions_symbol ON predictions(symbol);
@@ -71,7 +74,12 @@ PREDICTIONS_STATUSES = (
     "unresolvable",
     # 同日重复观点关闭终态（add-prediction-pool-integrity）：无结算读数、不计统计分母
     "duplicate_of_day",
+    # fix-analysis-pipeline-gaps 2.x：零持仓 superseded 终态（入场日=退出日，无结算读数）
+    "not_held",
 )
+# fix-analysis-pipeline-gaps 4.x：回避依据分桶的样本门槛（桶内已判定数 < 门槛 → 正确率 null）
+AVOIDANCE_BASIS_MIN_SETTLED = int(__import__("os").getenv("AVOIDANCE_BASIS_MIN_SETTLED", "10"))
+
 _FROZEN_FIELDS = (
     "direction",
     "entry_price",
@@ -84,6 +92,12 @@ _FROZEN_FIELDS = (
     "session_id",
     "trigger_high",
     "trigger_low",
+    # fix-analysis-pipeline-gaps 4.x：回避依据入库即冻结
+    "avoidance_basis",
+    # fix-analysis-pipeline-gaps 5.x：分析轨道入库即冻结
+    "analysis_track",
+    # fix-analysis-pipeline-gaps 6.x：入库冻结市值（亿元）
+    "market_cap",
 )
 _MUTABLE_FIELDS = (
     "status",
@@ -221,6 +235,10 @@ def init_track_record_tables(db_path: str | Path | None = None) -> None:
         _migrate_metrics_beta_alpha_columns(conn)
         _migrate_trigger_tracking_columns(conn)
         _migrate_lane_column(conn)
+        _migrate_agent_epoch_column(conn)
+        _migrate_avoidance_basis_column(conn)
+        _migrate_analysis_track_column(conn)
+        _migrate_market_cap_column(conn)
         conn.commit()
     finally:
         conn.close()
@@ -317,6 +335,58 @@ def _migrate_lane_column(conn: sqlite3.Connection) -> None:
             conn.execute(ddl)
 
 
+# ── fix-analysis-pipeline-gaps 1.x：agents.effective_from 政策段起效日（幂等迁移）──
+_AGENT_EPOCH_COLUMNS = (("effective_from", "ALTER TABLE agents ADD COLUMN effective_from TEXT"),)
+
+
+def _migrate_agent_epoch_column(conn: sqlite3.Connection) -> None:
+    """补 agents.effective_from（政策段起效日；幂等：先查 PRAGMA table_info）。
+
+    存量 agents 行（旧 register_agent 登记）无 effective_from → 时间线回退 created_at 日期。
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
+    for col, ddl in _AGENT_EPOCH_COLUMNS:
+        if col not in cols:
+            conn.execute(ddl)
+
+
+# ── fix-analysis-pipeline-gaps 4.x：predictions.avoidance_basis 回避依据列（幂等迁移）──
+_AVOIDANCE_BASIS_COLUMN = (
+    ("avoidance_basis", "ALTER TABLE predictions ADD COLUMN avoidance_basis TEXT"),
+)
+
+
+def _migrate_avoidance_basis_column(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+    for col, ddl in _AVOIDANCE_BASIS_COLUMN:
+        if col not in cols:
+            conn.execute(ddl)
+
+
+# ── fix-analysis-pipeline-gaps 5.x：predictions.analysis_track 分析轨道列（幂等迁移）──
+_ANALYSIS_TRACK_COLUMN = (
+    ("analysis_track", "ALTER TABLE predictions ADD COLUMN analysis_track TEXT"),
+)
+
+
+def _migrate_analysis_track_column(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+    for col, ddl in _ANALYSIS_TRACK_COLUMN:
+        if col not in cols:
+            conn.execute(ddl)
+
+
+# ── fix-analysis-pipeline-gaps 6.x：predictions.market_cap 入库冻结市值（亿元）──
+_MARKET_CAP_COLUMN = (("market_cap", "ALTER TABLE predictions ADD COLUMN market_cap REAL"),)
+
+
+def _migrate_market_cap_column(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+    for col, ddl in _MARKET_CAP_COLUMN:
+        if col not in cols:
+            conn.execute(ddl)
+
+
 def compute_snapshot_hash(rationale_snapshot: Any) -> str:
     """SHA-256(canonical JSON)。dict 递归排序键、ensure_ascii=False，稳定跨运行。"""
     import hashlib
@@ -377,6 +447,8 @@ def get_active_agent(db_path: str | Path | None = None) -> dict[str, Any] | None
     try:
         row = conn.execute("SELECT * FROM agents WHERE retired_at IS NULL").fetchone()  # noqa: S608
         return dict(row) if row else None
+    except sqlite3.OperationalError:  # 空库/老库无 agents 表：按无登记如实返回
+        return None
     finally:
         conn.close()
 
@@ -386,6 +458,8 @@ def list_agents(db_path: str | Path | None = None) -> list[dict[str, Any]]:
     try:
         rows = conn.execute("SELECT * FROM agents ORDER BY version_seq ASC").fetchall()  # noqa: S608
         return [dict(r) for r in rows]
+    except sqlite3.OperationalError:  # 空库/老库无 agents 表：按未登记政策段如实返回
+        return []
     finally:
         conn.close()
 
@@ -395,6 +469,165 @@ def get_agent(version_seq: int, db_path: str | Path | None = None) -> dict[str, 
     try:
         row = conn.execute("SELECT * FROM agents WHERE version_seq=?", (version_seq,)).fetchone()
         return dict(row) if row else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+
+
+# ── fix-analysis-pipeline-gaps 1.x：政策段（决策政策切换）登记与回填 ──
+def register_policy_epoch(
+    effective_from: str,
+    model_version: str,
+    strategy_version: str | None = None,
+    note: str | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """登记一个政策段：``effective_from``（YYYY-MM-DD）起生效的决策政策版本。
+
+    与 ``register_agent`` 的区别：起效日是显式入参（可追溯登记历史切换点），
+    旧活跃段 retired_at 落切换生效日而非登记此刻；``effective_from`` 必须严格
+    晚于已登记的最新段起点（时间线单调，防回填歧义）。
+    """
+    try:
+        normalized = date.fromisoformat(str(effective_from)).isoformat()
+    except ValueError as exc:
+        raise ValueError(f"effective_from 须为 YYYY-MM-DD: {effective_from!r}") from exc
+    conn = _connect(db_path)
+    try:
+        existing = conn.execute(
+            "SELECT version_seq, effective_from, created_at FROM agents ORDER BY version_seq"
+        ).fetchall()
+        starts = [_epoch_start(r) for r in existing]
+        if starts and normalized <= max(starts):
+            raise ValueError(
+                f"effective_from {normalized} 必须晚于已登记的最新政策段起点 {max(starts)}"
+            )
+        now = datetime.now().isoformat()
+        conn.execute("UPDATE agents SET retired_at=? WHERE retired_at IS NULL", (normalized,))
+        seq_row = conn.execute(
+            "SELECT COALESCE(MAX(version_seq), 0) + 1 AS n FROM agents"
+        ).fetchone()
+        version_seq = int(seq_row["n"])
+        agent_id = f"ag_{uuid.uuid4().hex[:12]}"
+        conn.execute(
+            """INSERT INTO agents (agent_id, model_version, strategy_version, version_seq,
+                 retired_at, created_at, note, effective_from)
+               VALUES (?, ?, ?, ?, NULL, ?, ?, ?)""",
+            (agent_id, model_version, strategy_version, version_seq, now, note, normalized),
+        )
+        conn.commit()
+        return {
+            "agent_id": agent_id,
+            "model_version": model_version,
+            "strategy_version": strategy_version,
+            "version_seq": version_seq,
+            "effective_from": normalized,
+            "retired_at": None,
+            "created_at": now,
+            "note": note,
+        }
+    finally:
+        conn.close()
+
+
+def _epoch_start(row: Any) -> str:
+    """政策段起点：effective_from 优先，存量缺列行回退 created_at 日期。"""
+    return str(row["effective_from"] or str(row["created_at"] or "")[:10])
+
+
+def _epoch_timeline(conn: sqlite3.Connection) -> list[tuple[str, int]]:
+    rows = conn.execute(
+        "SELECT version_seq, effective_from, created_at FROM agents ORDER BY version_seq ASC"
+    ).fetchall()
+    timeline = [(_epoch_start(r), int(r["version_seq"])) for r in rows]
+    timeline.sort(key=lambda item: (item[0], item[1]))
+    return timeline
+
+
+def _epoch_for_date(timeline: list[tuple[str, int]], day: str) -> int | None:
+    chosen = None
+    for start, seq in timeline:
+        if start <= day:
+            chosen = seq
+        else:
+            break
+    return chosen
+
+
+def backfill_version_seq(
+    *, dry_run: bool = False, db_path: str | Path | None = None
+) -> dict[str, Any]:
+    """按政策段时间线为 ``version_seq IS NULL`` 的存量观点回填归属（按 created_at 日期）。
+
+    幂等：只补 NULL 行；已有 version_seq 且与时间线不一致的只计入 ``mismatched``，
+    MUST NOT 改写。只写 version_seq 列与 audit_log（action=backfill_version_seq），
+    MUST NOT 触碰冻结字段。dry_run 只出计划不写库。
+    """
+    conn = _connect(db_path)
+    try:
+        timeline = _epoch_timeline(conn)
+        rows = conn.execute(
+            "SELECT prediction_id, created_at, version_seq FROM predictions"
+        ).fetchall()
+        assigned: dict[str, int] = {}
+        updates: list[tuple[int, str]] = []
+        unassigned = 0
+        mismatched = 0
+        for r in rows:
+            day = str(r["created_at"] or "")[:10]
+            target = _epoch_for_date(timeline, day)
+            current = r["version_seq"]
+            if current is None:
+                if target is None:
+                    unassigned += 1
+                    continue
+                key = str(target)
+                assigned[key] = assigned.get(key, 0) + 1
+                updates.append((target, str(r["prediction_id"])))
+            elif target is not None and int(current) != target:
+                mismatched += 1
+        if not dry_run and updates:
+            now = datetime.now().isoformat()
+            conn.executemany("UPDATE predictions SET version_seq=? WHERE prediction_id=?", updates)
+            conn.executemany(
+                """INSERT INTO audit_log (prediction_id, action, old_status, new_status,
+                     detail, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (
+                        pid,
+                        "backfill_version_seq",
+                        None,
+                        None,
+                        f"version_seq -> {seq}",
+                        "backfill",
+                        now,
+                    )
+                    for seq, pid in updates
+                ],
+            )
+            conn.commit()
+        return {
+            "dry_run": dry_run,
+            "epochs": len(timeline),
+            "assigned": dict(sorted(assigned.items(), key=lambda kv: int(kv[0]))),
+            "updated": len(updates),
+            "unassigned": unassigned,
+            "mismatched": mismatched,
+        }
+    finally:
+        conn.close()
+
+
+def prediction_ids_not_in_version(version_seq: int, db_path: str | Path | None = None) -> set[str]:
+    """不属于指定政策段的观点 id 集合（version_seq NULL 或异段）——净值/切片排除用。"""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT prediction_id FROM predictions WHERE version_seq IS NULL OR version_seq<>?",
+            (version_seq,),
+        ).fetchall()
+        return {str(r["prediction_id"]) for r in rows}
     finally:
         conn.close()
 
@@ -982,8 +1215,9 @@ def insert_prediction(
                  entry_price, target_price, horizon_days, confidence, benchmark,
                  rationale_snapshot, langfuse_trace_id, status, created_at, updated_at,
                  resolution_rule, version_seq, snapshot_hash,
-                 session_id, lane, trigger_high, trigger_low
-               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 session_id, lane, trigger_high, trigger_low, avoidance_basis,
+                 analysis_track, market_cap
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 prediction_id,
                 record["source_type"],
@@ -1009,6 +1243,9 @@ def insert_prediction(
                 record.get("lane") or "main",
                 record.get("trigger_high"),
                 record.get("trigger_low"),
+                record.get("avoidance_basis"),
+                record.get("analysis_track"),
+                record.get("market_cap"),
             ),
         )
         conn.commit()
@@ -1092,6 +1329,8 @@ _STATUS_LABELS = {
     "回避": "avoidance",
     "不可判定": "unresolvable",
     "同日重复": "duplicate_of_day",
+    # fix-analysis-pipeline-gaps 2.x
+    "未及持仓": "not_held",
 }
 
 
@@ -1102,6 +1341,7 @@ def _prediction_filters(
     keyword: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    analysis_track: str | None = None,
 ) -> tuple[list[str], list[Any]]:
     """构造 predictions 查询的 WHERE 子句与参数（list/count 共用）。"""
     clauses: list[str] = []
@@ -1119,6 +1359,9 @@ def _prediction_filters(
     if source_type:
         clauses.append("source_type = ?")
         params.append(source_type)
+    if analysis_track:
+        clauses.append("analysis_track = ?")
+        params.append(analysis_track)
     if keyword:
         kw = f"%{keyword}%"
         label_parts = ["(symbol LIKE ? OR symbol_name LIKE ?)"]
@@ -1195,6 +1438,7 @@ def list_predictions(
     keyword: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    analysis_track: str | None = None,
 ) -> list[dict[str, Any]]:
     # 上限 100_000:add-prediction-pool-integrity P1——生产库已 127 行,旧钳 100 会把
     # 显著性端点(limit=10000)静默截到 100 行、丢最老结算月。仅放宽上限:默认 50 不动,
@@ -1212,7 +1456,7 @@ def list_predictions(
             init_track_record_tables(db_path)
             conn = _connect(db_path)
         clauses, params = _prediction_filters(
-            ticker, status, source_type, keyword, date_from, date_to
+            ticker, status, source_type, keyword, date_from, date_to, analysis_track
         )
         sql = "SELECT * FROM predictions"
         if clauses:
@@ -1262,12 +1506,13 @@ def count_predictions(
     date_from: str | None = None,
     date_to: str | None = None,
     db_path: str | Path | None = None,
+    analysis_track: str | None = None,
 ) -> int:
     """返回过滤后观点总数（供 API 分页 total 使用）。"""
     conn = _connect(db_path)
     try:
         clauses, params = _prediction_filters(
-            ticker, status, source_type, keyword, date_from, date_to
+            ticker, status, source_type, keyword, date_from, date_to, analysis_track
         )
         sql = "SELECT COUNT(*) FROM predictions"
         if clauses:
@@ -1344,6 +1589,7 @@ def prediction_stats(
     db_path: str | Path | None = None,
     version_seq: int | None = None,
     horizon_days: int | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """胜率/超额聚合。胜率只基于 long/short 的 resolved_win/resolved_loss;
     neutral/unresolvable 不进分母。avg_excess 人口 = long/short 三态
@@ -1374,21 +1620,38 @@ def prediction_stats(
         if horizon_days is not None:
             cond += " AND horizon_days=?"
             params.append(horizon_days)
+        if analysis_track is not None:
+            cond += " AND analysis_track=?"
+            params.append(analysis_track)
         where = " WHERE 1=1" + cond
         src_cond = cond  # 除 COUNT(*) 无 WHERE 的查询外，条件部分相同
         ls = " AND direction IN ('long','short')"  # 主指标人口限可执行决策(§1.9①)
+        # fix-analysis-pipeline-gaps 2.x：零持仓 superseded 行（入库时记 resolved_neutral、
+        # 退出价=结算入场价）在统计读取时排除，历史行不回改；新行直接落 not_held 终态。
+        legacy_zero_hold = (
+            "NOT (status='resolved_neutral' AND resolution_rule='superseded'"
+            " AND settle_entry_price IS NOT NULL AND exit_price IS NOT NULL"
+            " AND ABS(exit_price - settle_entry_price) < 1e-9)"
+        )
         # where/src_cond 均为固定字面量拼装 + 值参数化
         q_total = f"SELECT COUNT(*) FROM predictions{where}"  # noqa: S608
         q_open = f"SELECT COUNT(*) FROM predictions WHERE status='open'{src_cond}"  # noqa: S608
         q_win = f"SELECT COUNT(*) FROM predictions WHERE status='resolved_win'{ls}{src_cond}"  # noqa: S608
         q_loss = f"SELECT COUNT(*) FROM predictions WHERE status='resolved_loss'{ls}{src_cond}"  # noqa: S608
-        q_avg = f"SELECT AVG(excess_return) FROM predictions WHERE status IN ('resolved_win','resolved_loss','resolved_neutral'){ls}{src_cond}"  # noqa: S608
-        q_counts = f"SELECT status, COUNT(*) FROM predictions{where} GROUP BY status"  # noqa: S608
+        q_avg = f"SELECT AVG(excess_return) FROM predictions WHERE status IN ('resolved_win','resolved_loss','resolved_neutral'){ls}{src_cond} AND {legacy_zero_hold}"  # noqa: S608
+        q_counts = f"SELECT status, COUNT(*) FROM predictions{where} AND {legacy_zero_hold} GROUP BY status"  # noqa: S608
+        q_not_held = (
+            "SELECT COUNT(*) FROM predictions WHERE ("  # noqa: S608 — 固定字面量 + 值参数化
+            "status='not_held' OR (status='resolved_neutral' AND resolution_rule='superseded'"
+            " AND settle_entry_price IS NOT NULL AND exit_price IS NOT NULL"
+            " AND ABS(exit_price - settle_entry_price) < 1e-9)"
+            f"){src_cond}"
+        )
         # where/src_cond 为固定字面量拼装 + 值参数化（同上方各查询）
         q_cont = (
             "SELECT symbol, excess_return, neutral_band_used FROM predictions"  # noqa: S608
             " WHERE status IN ('resolved_win','resolved_loss','resolved_neutral')"
-            f"{ls}{src_cond}"
+            f"{ls}{src_cond} AND {legacy_zero_hold}"
         )
         total = int(conn.execute(q_total, params).fetchone()[0])
         open_count = int(conn.execute(q_open, params).fetchone()[0])
@@ -1422,6 +1685,8 @@ def prediction_stats(
             "win_rate": win_rate,
             "avg_excess": avg_excess,
             "status_counts": dict(conn.execute(q_counts, params).fetchall()),
+            # fix-analysis-pipeline-gaps 2.x：未及持仓单列计数（含存量零持仓 superseded 行）
+            "not_held": int(conn.execute(q_not_held, params).fetchone()[0]),
             # update-outcome-band-volatility-scaled：连续超额读数族 + 去重与分段计数
             "excess_n": excess_n,
             "excess_median": excess_median,
@@ -1440,6 +1705,7 @@ def direction_win_rate(
     db_path: str | Path | None = None,
     version_seq: int | None = None,
     horizon_days: int | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """按方向分拆的胜率（long / short 各自）；合并 ``win_rate`` 口径不变（§1.25）。
 
@@ -1462,6 +1728,9 @@ def direction_win_rate(
     if horizon_days is not None:
         cond += " AND horizon_days=?"
         params.append(horizon_days)
+    if analysis_track is not None:
+        cond += " AND analysis_track=?"
+        params.append(analysis_track)
     out: dict[str, dict[str, Any]] = {}
     conn = _connect(db_path)
     try:
@@ -1496,11 +1765,14 @@ def avoidance_stats(
     source_type: str | None = None,
     db_path: str | Path | None = None,
     version_seq: int | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """neutral 观点回避正确率：avoidance_win/(avoidance_win+avoidance_loss)。
 
     avoidance_neutral 与未判定(avoidance_status IS NULL)不进分母、不计 settled;
     分母为 0 → avoidance_rate=None。作为独立辅助指标(§1.9②),SHALL NOT 混入胜率。
+    fix-analysis-pipeline-gaps 4.x：追加按 avoidance_basis 分桶的 ``by_basis``
+    （桶内已判定数 < 门槛 → 正确率 null + insufficient_sample）。
     """
     conn = _connect(db_path)
     try:
@@ -1512,6 +1784,9 @@ def avoidance_stats(
         if version_seq is not None:
             cond += " AND version_seq=?"
             params.append(version_seq)
+        if analysis_track is not None:
+            cond += " AND analysis_track=?"
+            params.append(analysis_track)
         rows = conn.execute(
             f"SELECT avoidance_status, COUNT(*) FROM predictions WHERE avoidance_status IS NOT NULL{cond} GROUP BY avoidance_status",  # noqa: S608
             params,
@@ -1520,13 +1795,60 @@ def avoidance_stats(
         wins = int(counts.get("avoidance_win", 0))
         losses = int(counts.get("avoidance_loss", 0))
         settled = wins + losses
+        bucket_rows = conn.execute(
+            "SELECT COALESCE(NULLIF(avoidance_basis,''),'other') AS basis, avoidance_status, COUNT(*)"  # noqa: S608
+            f" FROM predictions WHERE avoidance_status IS NOT NULL{cond} GROUP BY 1, 2",
+            params,
+        ).fetchall()
+        buckets: dict[str, dict[str, int]] = {}
+        for r in bucket_rows:
+            b = buckets.setdefault(str(r[0]), {"win": 0, "loss": 0, "neutral": 0})
+            status = str(r[1])
+            if status == "avoidance_win":
+                b["win"] += int(r[2])
+            elif status == "avoidance_loss":
+                b["loss"] += int(r[2])
+            elif status == "avoidance_neutral":
+                b["neutral"] += int(r[2])
+        by_basis: list[dict[str, Any]] = []
+        for basis in sorted(buckets):
+            b = buckets[basis]
+            b_settled = b["win"] + b["loss"]
+            insufficient = b_settled < AVOIDANCE_BASIS_MIN_SETTLED
+            by_basis.append(
+                {
+                    "basis": basis,
+                    "settled": b_settled,
+                    "avoidance_win": b["win"],
+                    "avoidance_loss": b["loss"],
+                    "avoidance_neutral": b["neutral"],
+                    "avoidance_rate": None
+                    if insufficient or not b_settled
+                    else round(b["win"] / b_settled, 4),
+                    "insufficient_sample": insufficient,
+                }
+            )
         return {
             "avoidance_win": wins,
             "avoidance_loss": losses,
             "avoidance_neutral": int(counts.get("avoidance_neutral", 0)),
             "settled": settled,
             "avoidance_rate": round(wins / settled, 4) if settled else None,
+            "by_basis": by_basis,
         }
+    finally:
+        conn.close()
+
+
+def prediction_ids_not_in_track(analysis_track: str, db_path: str | Path | None = None) -> set[str]:
+    """不属于指定分析轨道的观点 id 集合（净值按轨道重算时的排除集）。"""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT prediction_id FROM predictions WHERE analysis_track IS NULL OR analysis_track<>?",
+            (analysis_track,),
+        ).fetchall()
+        return {str(r["prediction_id"]) for r in rows}
     finally:
         conn.close()
 

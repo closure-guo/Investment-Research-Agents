@@ -30,6 +30,7 @@ from finance_agent.screening.store import (
     list_score_distribution_dates,
     upsert_forward_scorecard,
 )
+from finance_agent.screening.verdict_forward import run_pool_verdict_forward
 
 _logger = logging.getLogger(__name__)
 _TZ = ZoneInfo("Asia/Shanghai")
@@ -50,6 +51,11 @@ def run_l2_forward_scorecard(
     """
     if isinstance(arrears_days, bool) or not isinstance(arrears_days, int) or arrears_days < 1:
         raise ValueError(f"arrears_days 必须是正整数: {arrears_days!r}")
+    # 13.x：同批为池分析裁决前向记账补算 fwd_t1/t5/t20（无新分布日也照跑，幂等）
+    verdict_backfill = run_pool_verdict_forward(
+        db_path=db_path, snapshot_db_path=snapshot_db_path, as_of=as_of
+    )
+    verdict_rows_updated = int(verdict_backfill.get("rows_updated", 0))
     dates = list_score_distribution_dates(limit=arrears_days, db_path=db_path)
     if not dates:
         return {
@@ -57,6 +63,7 @@ def run_l2_forward_scorecard(
             "dates_written": 0,
             "rows_written": 0,
             "pending": 0,
+            "verdict_rows_updated": verdict_rows_updated,
         }
 
     end = as_of or datetime.now(_TZ).date().isoformat()
@@ -97,6 +104,7 @@ def run_l2_forward_scorecard(
         "dates_written": dates_written,
         "rows_written": rows_written,
         "pending": pending,
+        "verdict_rows_updated": verdict_rows_updated,
     }
     _logger.info("L2 前向记账完成: %s", summary)
     return summary

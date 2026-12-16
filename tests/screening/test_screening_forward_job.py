@@ -73,6 +73,7 @@ def test_job_writes_rows_for_due_horizons_and_is_idempotent(tmp_path: Path) -> N
         "dates_written": 2,
         "rows_written": 2,
         "pending": 4,  # 两日各缺 t+5/t+20
+        "verdict_rows_updated": 0,
     }
     rows = list_forward_scorecard(pool="main", db_path=screening_db)
     assert [(row["trade_date"], row["horizon"]) for row in rows] == [
@@ -133,6 +134,7 @@ def test_job_no_distribution_is_noop(tmp_path: Path) -> None:
         "dates_written": 0,
         "rows_written": 0,
         "pending": 0,
+        "verdict_rows_updated": 0,
     }
 
 

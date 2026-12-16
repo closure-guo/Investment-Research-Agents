@@ -499,6 +499,40 @@ async def get_latest_daily_brief() -> Any:
     return row
 
 
+@router.get("/fm-review")
+async def get_fm_review(days: int = 14) -> Any:
+    """FM 审批结论分布（fix-analysis-pipeline-gaps 11.x）：纯观测只读。
+
+    窗口内 approve/reject/return 计数 + 两项橡皮图章占比；样本 < 门槛 → 占比
+    null + ``insufficient_sample``。不改变任何路由/审批行为。
+    """
+    from finance_agent.outcome.ops.fm_review import compute_fm_review_mix
+
+    return await asyncio.to_thread(compute_fm_review_mix, days=days)
+
+
+@router.get("/data-gap-ledger")
+async def get_data_gap_ledger(days: int = 14) -> Any:
+    """数据缺口申诉账本聚合（fix-analysis-pipeline-gaps 12.x）：只读。
+
+    窗口内命中申诉的决策占比 + 按人工分桶标签的频次排行（无标签行汇总为「未分桶」）。
+    """
+    from finance_agent.outcome.data_gap_ledger import aggregate_data_gap_ledger
+
+    return await asyncio.to_thread(aggregate_data_gap_ledger, days=days)
+
+
+@router.post("/data-gap-ledger/{ledger_id}/label")
+async def label_data_gap_ledger(ledger_id: int, label: str) -> Any:
+    """追加人工分桶标签（append-only：保留历史，最新标签为当前口径）。"""
+    from finance_agent.outcome.data_gap_ledger import append_data_gap_label
+
+    try:
+        return await asyncio.to_thread(append_data_gap_label, ledger_id, label)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/research/analyst-scorecard")
 async def get_analyst_scorecard(
     snapshot_date: str | None = None,

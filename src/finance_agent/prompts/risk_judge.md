@@ -53,6 +53,11 @@ risk_neutral（采纳自激进/保守/中性方风险辩论的论据）；risk_m
   与 reeval_triggers（1-3 条可观察、可判定的再评估触发条件）——可基于风险辩论改写内容，
   但 MUST NOT 置空或省略；与 reasoning 的分工同 Trader 阶段（inaction_reason 只写不执行
   的具体卡点，禁止照抄 reasoning）；action 为 buy/sell 时两个字段无要求
+- 回避依据申报：裁决为 hold/watch 时 MUST 在 `avoidance_basis` 申报本次不行动的结构化主因
+  （单值枚举：parameter_gap=可执行参数缺口 / technique_unconfirmed=技术未确认 /
+  evidence_balanced=多空对峙 / valuation_odds=估值或赔率不足 / data_insufficient=关键数据缺失 /
+  risk_event=风险事件 / holdings_unknown=持仓状态未申报 / other=其他）；多因并存时取起决定
+  作用的主因；缺失或枚举外取值由系统归 other（不触发打回）；action 为 buy/sell 时无要求
 - 双向触发位继承：裁决为 watch 时 MUST 申报 trigger_high（上破触发价，须严格高于最新
   收盘价）与 trigger_low（下破触发价，须严格低于最新收盘价）至少其一——可从风险辩论与
   再评估触发条件中的价位线索申报（如「站上 X 重估」→ trigger_high=X），与 reeval_triggers

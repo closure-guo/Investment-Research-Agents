@@ -15,6 +15,8 @@ export const PREDICTION_STATUS_LABEL: Record<PredictionStatus, string> = {
   avoidance: '回避',
   unresolvable: '不可判定',
   duplicate_of_day: '同日重复',
+  // fix-analysis-pipeline-gaps 2.x：零持仓 superseded 终态（无结算读数、不计分母）
+  not_held: '未及持仓',
 }
 
 // 状态标签色（语义令牌）：命中=成功绿、未中=错误红、中性/回避=次要灰（同族）、
@@ -27,4 +29,5 @@ export const PREDICTION_STATUS_CLS: Record<PredictionStatus, string> = {
   avoidance: 'text-[color:var(--text-secondary)]',
   unresolvable: 'text-[color:var(--text-tertiary)] line-through',
   duplicate_of_day: 'text-[color:var(--text-tertiary)]',
+  not_held: 'text-[color:var(--text-tertiary)]',
 }

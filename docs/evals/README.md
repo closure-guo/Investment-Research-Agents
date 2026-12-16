@@ -13,12 +13,14 @@
 | docs/evals/2026-09-14-round9-v8审计.md | ![active](badge:active) | — |
 | docs/evals/2026-09-21-决策层全watch取证.md | ![active](badge:active) | — |
 | docs/evals/2026-10-18-add-decision-memory-n10消融报告.md | ![active](badge:active) | — |
+| docs/evals/2026-10-20-add-analyst-factor-tools-n10消融报告.md | ![active](badge:active) | — |
 | docs/evals/2026-10-22-round14-收口报告.md | ![active](badge:active) | — |
+| docs/evals/cohort-eval-20261029.md | ![active](badge:active) | ｜**run**: |
 | evals/ablation/results/pilot.md | ![superseded](badge:superseded) → docs/evals/2026-09-03-消融n10权威结果.md | docs/evals/2026-09-03-消融n10权威结果.md |
 | evals/backtest/results/formal-2026q3.md | ![active](badge:active) | — |
 | evals/backtest/results/pilot-2023-shock.md | ![active](badge:active) | — |
 
-## 未标注生命周期（12 份）
+## 未标注生命周期（22 份）
 
 - docs/evals/2026-09-25-回测正式批申报.md
 - docs/evals/2026-10-05-多Agent对单Agent选型调研.md
@@ -27,10 +29,20 @@
 - docs/evals/2026-10-17-研报驱动分析管线生态调研.md
 - docs/evals/2026-10-17-闸②门槛复审.md
 - docs/evals/2026-10-18-个人小资金量化策略调研.md
+- docs/evals/2026-10-22-decision-conservatism-attribution.md
+- docs/evals/2026-10-31-因子供给判效读数.md
+- docs/evals/2026-12-08-L2综合分前向排序读数.md
+- docs/evals/2026-12-08-定向改进试点读数.md
 - docs/evals/dataset-baseline.md
+- docs/evals/decision-buy-gates-regression-2026-11-07.md
 - docs/evals/decision-stability-offline-20261002.md
 - docs/evals/hosted-evaluator-template.md
 - docs/evals/metrics.md
+- docs/evals/zero-buy-ablation-2026-11-06.md
+- docs/evals/zero-buy-fix-2026-11-06.md
+- docs/evals/zero-buy-round2-bisection-2026-11-06.md
+- docs/evals/zero-buy-round2-h2-stopband-2026-11-07.md
+- docs/evals/zero-buy-round2-p0-2026-11-06.md
 - docs/evals/金融分析Agent-GoldenSet设计文档.md
 
 ## 索引维护

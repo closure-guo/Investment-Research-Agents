@@ -248,7 +248,7 @@ from finance_agent.outcome.track_record.model import (  # noqa: E402
     avoidance_stats,
     count_predictions,
     direction_win_rate,
-    get_active_agent,
+    get_agent,
     get_latest_metrics,
     get_prediction,
     init_predictions,
@@ -2626,9 +2626,41 @@ def _paper_overview_block(
     }
 
 
+def _resolve_epoch_filter(version: str | None) -> tuple[int | None, bool, bool, str | None]:
+    """政策段过滤解析（fix-analysis-pipeline-gaps 1.x）。
+
+    返回 ``(version_seq, epochs_registered, cross_epoch, epoch_label)``。
+    ``version`` 语义：缺省 → 当前活跃段（已登记时），未登记/无活跃段 → 全量跨段；
+    ``"all"`` → 全量跨段；整数 → 指定段。非法值 422。
+    """
+    agents = list_agents()
+    registered = bool(agents)
+    active = next((a for a in agents if a.get("retired_at") is None), None)
+    if version is None:
+        if active is not None:
+            return (
+                int(active["version_seq"]),
+                registered,
+                False,
+                active.get("model_version"),
+            )
+        return None, registered, True, None
+    if str(version).strip().lower() == "all":
+        return None, registered, True, None
+    try:
+        seq = int(str(version).strip())
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="version 须为整数政策段序号或 'all'") from exc
+    agent = get_agent(seq)
+    label = agent.get("model_version") if agent else None
+    return seq, registered, False, label
+
+
 @app.get("/api/v1/track-record/overview")
 async def track_record_overview(
-    source: str | None = None, version: int | None = None
+    source: str | None = None,
+    version: str | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """add-track-record:战绩总览(胜率/超额/样本量 + as_of + 免责声明)。
 
@@ -2638,26 +2670,35 @@ async def track_record_overview(
     最新快照;无快照时 portfolio.available=false)。
     stage-c(P6):统计按版本分段——version 缺省取当前活跃 agent 版本
     (无登记 agent 时统计全部);响应带 version_seq 与可用版本列表。
+    fix-analysis-pipeline-gaps 1.x：缺省已是当前政策段时 `cross_epoch=false`；
+    未登记政策段（全量统计）或 `version=all` 时 `cross_epoch=true` 且
+    `epochs_registered` 如实披露；`epoch_label` 取政策段 model_version。
     Δ2(update-decision-settlement-contract):头条口径限 T+20(`caliber_horizon`),
     252 存量经 `legacy_settled` 披露;neutral 回避正确率独立成 `avoidance` 字段
     (门控与胜率一致:settled<10 不展示),不混入胜率。
     add-paper-broker(B3):追加 `paper` 块(虚拟 eq 曲线 vs 仿真净值共同日期对齐 +
     执行损耗 loss_pct);无 paper 数据 → `paper: null`。
     """
-    if version is None:
-        active = await asyncio.to_thread(get_active_agent)
-        version = active["version_seq"] if active else None
+    version_seq, epochs_registered, cross_epoch, epoch_label = await asyncio.to_thread(
+        _resolve_epoch_filter, version
+    )
     as_of = _track_as_of()
     stats = await asyncio.to_thread(
         prediction_stats,
         source_type=source,
-        version_seq=version,
+        version_seq=version_seq,
         horizon_days=DEFAULT_HORIZON_DAYS,
+        analysis_track=analysis_track,
     )
     settled = stats["settled"]
     insufficient = settled < readout.MIN_SETTLED_FOR_WINRATE  # §1.9 红线唯一真相源（C6① 归一）
-    avoidance = await asyncio.to_thread(avoidance_stats, source, None, version)
-    legacy_all = await asyncio.to_thread(prediction_stats, source, None, version)
+    avoidance = await asyncio.to_thread(avoidance_stats, source, None, version_seq, analysis_track)
+    legacy_all = await asyncio.to_thread(
+        prediction_stats,
+        source_type=source,
+        version_seq=version_seq,
+        analysis_track=analysis_track,
+    )
     metrics = await asyncio.to_thread(get_latest_metrics)
     # as_of = 指标所依据净值数据日期，SHALL NOT 用快照写入日期冒充（incident 032）。
     latest_curve_date = await asyncio.to_thread(latest_equity_date)
@@ -2709,7 +2750,13 @@ async def track_record_overview(
         "portfolio": portfolio,
         # 只做多可执行净值（赚钱口径）+ 方向分拆胜率（判断力口径，§1.25）
         "executable": executable,
-        "win_rate_by_direction": await asyncio.to_thread(direction_win_rate, source, None, version),
+        "win_rate_by_direction": await asyncio.to_thread(
+            direction_win_rate,
+            source,
+            None,
+            version_seq,
+            analysis_track=analysis_track,
+        ),
         # 三口径净值：记分卡 vs 仿真成交 + 共同窗口拆分（口径差 / 真实执行差 / 总差）
         "paper": await asyncio.to_thread(_paper_overview_block, as_of, long_only_map or None),
         # update-outcome-band-volatility-scaled：连续超额 / 同窗随机基准 / 带宽口径
@@ -2724,7 +2771,11 @@ async def track_record_overview(
             "settled_with_band": stats["band_settled"],
             "cutover": "2026-11-28",
         },
-        "version_seq": version,
+        "version_seq": version_seq,
+        "epochs_registered": epochs_registered,
+        "cross_epoch": cross_epoch,
+        "epoch_label": epoch_label,
+        "analysis_track": analysis_track,
         "versions": await asyncio.to_thread(list_agents),
         # Δ2 口径字段：回避正确率独立（门控同胜率）+ 头条窗口 + 跨口径存量披露
         # 门槛 10 唯一真相源：outcome/track_record/readout.MIN_SETTLED_FOR_WINRATE（C6① 归一；
@@ -2742,25 +2793,56 @@ async def track_record_overview(
 
 
 @app.get("/api/v1/track-record/equity-curve")
-async def track_record_equity_curve() -> dict[str, Any]:
+async def track_record_equity_curve(
+    version: str | None = None, analysis_track: str | None = None
+) -> dict[str, Any]:
     """add-track-record-stage-b:净值曲线(agent 组合 vs 基准,首个盯市日归一 1.0)。
 
     数据来自 equity_curve 表(daily-marking 日批落库);无净值点时返回空数组。
     输出字段统一 {date, agent_nav, benchmark_nav} 与指标引擎 nav_points 对齐。
+    fix-analysis-pipeline-gaps 1.x：缺省取当前政策段 —— 由 daily_marks 即时
+    重算并排除段外观点（起点为段内首个盯市日，归一 1.0）；`version=all` 或
+    政策段未登记时沿用持久化 equity_curve 表（跨段全量）。
+    5.x：`analysis_track` 给定时同口径从 daily_marks 重算并排除轨道外观点。
     """
-    rows = await asyncio.to_thread(list_equity_curve)
-    points = [
-        {
-            "date": row["curve_date"],
-            "agent_nav": row["agent_nav"],
-            "benchmark_nav": row["benchmark_nav"],
-        }
-        for row in rows
-    ]
+    version_seq, epochs_registered, cross_epoch, epoch_label = await asyncio.to_thread(
+        _resolve_epoch_filter, version
+    )
+    if version_seq is None and analysis_track is None:
+        rows = await asyncio.to_thread(list_equity_curve)
+        points = [
+            {
+                "date": row["curve_date"],
+                "agent_nav": row["agent_nav"],
+                "benchmark_nav": row["benchmark_nav"],
+            }
+            for row in rows
+        ]
+    else:
+        from finance_agent.outcome.track_record.metrics import build_equity_curve_points
+
+        nav_points = await asyncio.to_thread(
+            build_equity_curve_points,
+            exclude_version_not=version_seq,
+            exclude_track_not=analysis_track,
+        )
+        points = [
+            {
+                "date": p["date"],
+                "agent_nav": p["agent_nav"],
+                "benchmark_nav": p.get("benchmark_nav"),
+            }
+            for p in nav_points
+        ]
     return {
         "points": points,
         "as_of": _track_as_of(),
         "disclaimer": _DISCLAIMER,
+        "version_seq": version_seq,
+        "epochs_registered": epochs_registered,
+        "cross_epoch": cross_epoch,
+        "epoch_label": epoch_label,
+        "analysis_track": analysis_track,
     }
 
 
@@ -2795,6 +2877,9 @@ async def track_record_calibration() -> dict[str, Any]:
         "buckets": result.buckets,
         "brier": result.brier,
         "sample_size": result.sample_size,
+        "width": result.width,
+        "confidence_usable": result.width.get("confidence_usable"),
+        "brier_note": result.brier_note,
         "as_of": _track_as_of(),
         "disclaimer": _DISCLAIMER,
     }
@@ -2840,22 +2925,47 @@ async def track_record_significance() -> dict[str, Any]:
     }
 
 
+def _load_segment_industry_map() -> dict[str, str]:
+    """行业切片映射：market_snapshot.security_master.industry_l1（申万一级，PR #652）。
+
+    fix-analysis-pipeline-gaps 6.x：快照不可读/无表 → 空映射（全部归「未知」并
+    由 unknown_ratio / coverage_insufficient 如实披露），MUST NOT 回退硬编码表。
+    """
+    try:
+        from finance_agent.data.snapshot import get_security_master
+
+        master = get_security_master()
+    except Exception:  # noqa: BLE001 - 快照不可得按缺映射降级
+        return {}
+    out: dict[str, str] = {}
+    for code, row in master.items():
+        ind = row.get("industry_l1") if isinstance(row, dict) else None
+        if ind:
+            out[str(code)] = str(ind)
+    return out
+
+
 @app.get("/api/v1/track-record/segments")
 async def track_record_segments() -> dict[str, Any]:
     """add-track-record-stage-c:四维切片指标（持有期/行业/市值/市场环境）。
 
     市值与市场环境需外部数据（市值快照/基准均线），当前无数据时对应桶归
-    「未知」并如实标注——不伪造数据。
+    「未知」并如实标注——不伪造数据。fix-analysis-pipeline-gaps 6.x：行业取
+    申万一级（security_master.industry_l1）、市值取观点入库冻结值；每维输出
+    unknown_ratio 与 coverage_insufficient（未知占比超阈值 → 不作有效切片结论）。
     """
     preds = await asyncio.to_thread(list_predictions, limit=10000)
+    industry_map = await asyncio.to_thread(_load_segment_industry_map)
 
     def _run() -> list[dict[str, Any]]:
-        dims = segment_all(preds)
+        dims = segment_all(preds, industry_map=industry_map)
         return [
             {
                 "dimension": d.dimension,
                 "total": d.total,
                 "settled": d.settled,
+                "unknown_ratio": d.unknown_ratio,
+                "coverage_insufficient": d.coverage_insufficient,
                 "buckets": [
                     {
                         "name": b.name,
@@ -2907,10 +3017,12 @@ async def track_record_predictions(
     keyword: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """add-track-record:观点日志列表(默认全部状态,含 loss)。
     add-track-record-sort-filter:可选 sort_by/sort_dir/keyword/date_from/date_to,
-    缺省回退 created_at DESC;total 反映过滤后子集。分页上限 50。"""
+    缺省回退 created_at DESC;total 反映过滤后子集。分页上限 50。
+    fix-analysis-pipeline-gaps 5.x：可选 analysis_track 过滤。"""
     page = max(1, page)
     limit = max(1, min(page_size, 50))
     offset = (page - 1) * limit
@@ -2926,6 +3038,7 @@ async def track_record_predictions(
         keyword=keyword,
         date_from=date_from,
         date_to=date_to,
+        analysis_track=analysis_track,
     )
     total = await asyncio.to_thread(
         count_predictions,
@@ -2935,6 +3048,7 @@ async def track_record_predictions(
         keyword=keyword,
         date_from=date_from,
         date_to=date_to,
+        analysis_track=analysis_track,
     )
     return {
         "predictions": items,
@@ -2972,11 +3086,31 @@ async def track_record_current(source: str | None = None) -> dict[str, Any]:
 
 
 @app.get("/api/scorecards")
-async def get_scorecards_endpoint() -> dict[str, Any]:
-    """策略族成绩单（只读）：注册表全族四槽读数 + 口径注释；空数据族如实返回。"""
+async def get_scorecards_endpoint(
+    version: str | None = None, analysis_track: str | None = None
+) -> dict[str, Any]:
+    """策略族成绩单（只读）：注册表全族四槽读数 + 口径注释；空数据族如实返回。
+
+    fix-analysis-pipeline-gaps 1.x：观点线样本按政策段过滤（缺省当前段，
+    `version=all` 全段并标注 cross_epoch）；输出带 version_seq / epoch_label /
+    epochs_registered / cross_epoch。5.x：`analysis_track` 过滤观点线样本。
+    """
     from finance_agent.outcome.scorecards import get_scorecards
 
-    return await asyncio.to_thread(get_scorecards)
+    version_seq, epochs_registered, cross_epoch, epoch_label = await asyncio.to_thread(
+        _resolve_epoch_filter, version
+    )
+    data = await asyncio.to_thread(
+        get_scorecards, version_seq=version_seq, analysis_track=analysis_track
+    )
+    return {
+        **data,
+        "version_seq": version_seq,
+        "epochs_registered": epochs_registered,
+        "cross_epoch": cross_epoch,
+        "epoch_label": epoch_label,
+        "analysis_track": analysis_track,
+    }
 
 
 @app.post("/api/feedback")
@@ -3555,6 +3689,23 @@ async def screening_forward_scorecard(
         )
     clamped = max(1, min(days, 500))
     return await asyncio.to_thread(_screening_forward_payload, pool, horizon, clamped)
+
+
+@app.get("/api/screening/pool-verdict-forward")
+async def screening_pool_verdict_forward(
+    pool: ScreeningPoolTier = "main",
+    horizon: int = 1,
+) -> dict[str, Any]:
+    """池分析裁决前向记账（fix-analysis-pipeline-gaps 13.x）：pass/reject 前向读数。
+
+    只读（零 LLM、零写操作）；horizon 仅接受 1/5/20；样本 < 30/组 → 差值 null +
+    ``insufficient_sample``。纯观测——不改变选样/裁决/结算行为。
+    """
+    if horizon not in (1, 5, 20):
+        raise HTTPException(status_code=422, detail="horizon 必须是 (1, 5, 20)")
+    from finance_agent.screening.verdict_forward import aggregate_pool_verdict_forward
+
+    return await asyncio.to_thread(aggregate_pool_verdict_forward, pool, horizon)
 
 
 def _screening_freshness_removals(

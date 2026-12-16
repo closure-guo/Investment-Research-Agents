@@ -1080,7 +1080,13 @@ class TestPriceSurfaceMissing:
 
         # 假图：产出可执行决策，但**不带** price_levels → sanity 跳过
         def runner(*, variant, snapshot, query=""):
-            plan = {"action": "buy", "entry_price": 100.0, "stop_loss": 95.0, "target_price": 115.0}
+            plan = {
+                "action": "buy",
+                "entry_price": 100.0,
+                "stop_loss": 95.0,
+                "target_price": 115.0,
+                "position_size": "medium",
+            }
             return {"trader_plan": dict(plan), "final_trade_decision": dict(plan)}
 
         product = _make_product(snapshot=snapshot)
@@ -1100,7 +1106,13 @@ class TestDecisionReuse:
 
     def _actionable_state(self, snapshot: dict) -> dict:
         """可执行买入决策 + sanity 消费面（价位带）——A5 才能判出 fail（同已有用例 fixture）。"""
-        plan = {"action": "buy", "entry_price": 100.0, "stop_loss": 95.0, "target_price": 115.0}
+        plan = {
+            "action": "buy",
+            "entry_price": 100.0,
+            "stop_loss": 95.0,
+            "target_price": 115.0,
+            "position_size": "medium",
+        }
         return {
             "trader_plan": dict(plan),
             "final_trade_decision": dict(plan),
@@ -1418,6 +1430,7 @@ class TestRealRun:
                 "entry_price": 100.0,
                 "stop_loss": 95.0,
                 "target_price": 115.0,
+                "position_size": "medium",
             }
             return {
                 "trader_plan": dict(plan),
@@ -1471,6 +1484,7 @@ class TestRealRun:
                     "entry_price": 100.0,
                     "stop_loss": 95.0,
                     "target_price": 115.0,
+                    "position_size": "medium",
                 },
                 "kline": snapshot["kline"],
                 "price_levels": {

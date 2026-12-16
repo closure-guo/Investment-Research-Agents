@@ -19,6 +19,7 @@ delta add-prediction-pool-integrity:日主两阶段判定——superseded 先行
 
 from __future__ import annotations
 
+import datetime
 import logging
 from pathlib import Path
 from typing import Any
@@ -97,6 +98,25 @@ def _is_stale(kline: pd.DataFrame | None, benchmark: pd.DataFrame | None) -> boo
     return len([d for d in bench_dates if d > ticker_last]) >= STALE_DAYS
 
 
+def _last_closed_trade_date(today: str | None = None) -> str | None:
+    """最近已收盘交易日（快照交易日历 ≤ 当日）；日历不可得 → None。
+
+    fix-analysis-pipeline-gaps 3.x：supersede 新鲜度门的下界。缺历返回 None，
+    调用方退回「被取代观点的创建日」。日历读取异常按缺历降级（不阻断结算）。
+    """
+    try:
+        from finance_agent.screening.pipeline import read_snapshot_calendar
+
+        calendar = read_snapshot_calendar()
+    except Exception:  # noqa: BLE001 - 日历不可得按缺历降级
+        calendar = None
+    if not calendar:
+        return None
+    day = today or datetime.date.today().isoformat()
+    eligible = [str(d) for d in calendar if str(d) <= day]
+    return eligible[-1] if eligible else None
+
+
 def settle_open_predictions(
     *,
     client: Any = None,
@@ -125,6 +145,8 @@ def settle_open_predictions(
         "scores_reported": 0,
         "errors": 0,
         "duplicates_closed": 0,
+        "not_held": 0,
+        "skipped_stale_feed": 0,
     }
     try:
         # 显式 limit=100_000（与 model.py 钳制上限一致）：open 池日批必须全量读取，
@@ -148,6 +170,7 @@ def settle_open_predictions(
         benchmark = None
 
     # 按 symbol 分组,组内按 created_at 升序:同标的多条 open → 旧观点被新观点 supersede
+    ref_date = _last_closed_trade_date()
     by_symbol: dict[str, list[dict]] = {}
     for p in open_preds:
         by_symbol.setdefault(p["symbol"], []).append(p)
@@ -163,6 +186,13 @@ def settle_open_predictions(
                         kline = settlement_series(client, _code(sym), days=kline_days)
                         if kline is not None and not kline.empty:
                             kline = normalize_dates(kline)
+                        if kline is not None and not kline.empty:
+                            # fix-analysis-pipeline-gaps 3.x：末 bar 陈旧 → 不写退出价，
+                            # 保持 open 待后续批次重试（缺历时下界退回被取代观点创建日）
+                            floor_date = ref_date or str(old["created_at"] or "")[:10]
+                            if str(kline.iloc[-1]["日期"]) < floor_date:
+                                result["skipped_stale_feed"] += 1
+                                continue
                         exit_price = (
                             float(kline.iloc[-1]["收盘"])
                             if kline is not None and not kline.empty
@@ -181,6 +211,23 @@ def settle_open_predictions(
                             result["skipped"] += 1
                             continue
                         exit_date = str(kline.iloc[-1]["日期"])
+                        if exit_date <= entry_date:
+                            # fix-analysis-pipeline-gaps 2.x：零持仓 superseded（入场=退出）
+                            # → 独立终态 not_held（无结算读数、不进统计分母），不记中性
+                            update_prediction_status(
+                                old["prediction_id"],
+                                {
+                                    "status": "not_held",
+                                    "exit_price": exit_price,
+                                    "resolution_rule": "superseded",
+                                    "resolved_at": exit_date,
+                                    "settle_entry_price": entry,
+                                },
+                                db_path,
+                            )
+                            result["superseded"] += 1
+                            result["not_held"] += 1
+                            continue
                         # update-outcome-band-volatility-scaled：superseded 与到期判定
                         # 共用同一波动率自适应带宽（以入场日前的 20 日窗口为准）。
                         band = scaled_neutral_band(realized_daily_vol(kline, entry_date))

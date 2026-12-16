@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from typing import cast
 
 from finance_agent.debate_anchors import anchor_stats, check_argument_anchors
@@ -110,12 +111,115 @@ _INCREMENTAL_MARKERS: tuple[str, ...] = (
 _ACTION_DIRECTION = {"buy": "long", "sell": "short", "hold": "neutral", "watch": "neutral"}
 _DIRECTION_ACTION = {"long": "buy", "short": "sell", "neutral": "watch"}
 
+# fix-analysis-pipeline-gaps 9.x：否定语境排除 + 可核验性记账
+_TECHNICAL_MARKERS: frozenset[str] = frozenset({"放量", "死叉", "金叉", "破位", "收复"})
+_NEGATION_CUES: tuple[str, ...] = (
+    "未",
+    "无",
+    "没有",
+    "不见",
+    "暂无",
+    "尚未",
+    "并未",
+    "缺乏",
+    "未见",
+)
+_CLAUSE_BOUNDARY_RE = re.compile(r"[。；;，,\n]")
+_EVENT_CROSS_CHECK_NOTE = "事件类首版不做交叉核对"
+
+
+def _affirmative_claims(reasoning: object) -> list[tuple[str, str]]:
+    """肯定语境命中的增量标记 [(标记词, 分句原文), ...]（否定分句内的出现不计）。"""
+    if not isinstance(reasoning, str) or not reasoning:
+        return []
+    claims: list[tuple[str, str]] = []
+    for raw_clause in _CLAUSE_BOUNDARY_RE.split(reasoning):
+        clause = raw_clause.strip()
+        if not clause:
+            continue
+        for marker in _INCREMENTAL_MARKERS:
+            start = 0
+            while True:
+                idx = clause.find(marker, start)
+                if idx == -1:
+                    break
+                # 「未来」不是否定词（防「未」误伤「未来业绩预告」）
+                prefix = clause[:idx].replace("未来", "")
+                if not any(cue in prefix for cue in _NEGATION_CUES):
+                    claims.append((marker, clause))
+                    break
+                start = idx + len(marker)
+    return claims
+
 
 def _has_incremental_claim(reasoning: object) -> bool:
-    """reasoning 是否申报了证据增量（窄词表包含判定，首版语义）。"""
-    if not isinstance(reasoning, str):
-        return False
-    return any(marker in reasoning for marker in _INCREMENTAL_MARKERS)
+    """reasoning 是否申报了证据增量（肯定语境窄词表判定；fix-analysis-pipeline-gaps 9.x）。"""
+    return bool(_affirmative_claims(reasoning))
+
+
+def _technical_cross_check(marker: str, state: dict) -> tuple[str, str]:
+    """技术类标记的确定性交叉核对：返回 (result, detail)。
+
+    result ∈ verified / contradicted / unverifiable。当前覆盖 金叉/死叉（MA5 对 MA20
+    已验证末值与前值）；其余技术标记无对应已验证指标 → unverifiable；异常 fail-open。
+    """
+    try:
+        if marker in ("金叉", "死叉"):
+            ma = (state.get("technical_indicators") or {}).get("MA") or {}
+            fast = ma.get("5") or []
+            slow = ma.get("20") or []
+            if len(fast) < 2 or len(slow) < 2:
+                return "unverifiable", "无 MA5/MA20 已验证序列"
+            f_now, f_prev = fast[-1], fast[-2]
+            s_now, s_prev = slow[-1], slow[-2]
+            if f_now is None or s_now is None or f_prev is None or s_prev is None:
+                return "unverifiable", "MA 末值缺失"
+            if marker == "金叉":
+                if f_now < s_now:
+                    return "contradicted", f"MA5({f_now}) < MA20({s_now})，非金叉形态"
+                if f_prev <= s_prev and f_now > s_now:
+                    return "verified", "MA5 上穿 MA20"
+                return "unverifiable", "MA5 已在 MA20 上方（非当次金叉）"
+            if f_now > s_now:
+                return "contradicted", f"MA5({f_now}) > MA20({s_now})，非死叉形态"
+            if f_prev >= s_prev and f_now < s_now:
+                return "verified", "MA5 下穿 MA20"
+            return "unverifiable", "MA5 已在 MA20 下方（非当次死叉）"
+    except Exception:  # noqa: BLE001 - 交叉核对异常 fail-open（按申报计）
+        return "unverifiable", "交叉核对异常"
+    return "unverifiable", "无对应已验证指标"
+
+
+def _evaluate_incremental_evidence(
+    reasoning: object, state: dict
+) -> tuple[bool, list[dict[str, str]]]:
+    """增量事实申报的核验与记账（fix-analysis-pipeline-gaps 9.x）。
+
+    返回 (incremental_claimed, evidence)：逐条记 {marker, clause, category, result, detail}；
+    与已验证指标矛盾（contradicted）的条 MUST NOT 计为申报，unverifiable/verified 计为申报。
+    """
+    claims = _affirmative_claims(reasoning)
+    evidence: list[dict[str, str]] = []
+    claimed = False
+    for marker, clause in claims:
+        if marker in _TECHNICAL_MARKERS:
+            category = "technical"
+            result, detail = _technical_cross_check(marker, state)
+        else:
+            category = "event"
+            result, detail = "unverifiable", _EVENT_CROSS_CHECK_NOTE
+        evidence.append(
+            {
+                "marker": marker,
+                "clause": clause,
+                "category": category,
+                "result": result,
+                "detail": detail,
+            }
+        )
+        if result != "contradicted":
+            claimed = True
+    return claimed, evidence
 
 
 def _evaluate_hysteresis(state: dict, decision: TradeDecision) -> dict:
@@ -126,6 +230,8 @@ def _evaluate_hysteresis(state: dict, decision: TradeDecision) -> dict:
     （add-signal-portfolio-risk-gate G5：决策侧与信号路径同一判定）；T3 收窄后
     ``needs_reaffirm`` 仅由方向翻转触发，均衡带仅落 state 供 trace 观测。
     本函数只做 state/decision → 判定输入的适配与外围字段（prior_date 等）组装。
+    fix-analysis-pipeline-gaps 9.x：``incremental_evidence`` 逐条记录被核验的增量
+    申报（否定语境不计、技术类与已验证指标交叉核对、事件类 unverifiable）。
     """
     rating = str(state.get("research_manager_rating") or "")
     balanced_zone = "中性" in rating
@@ -133,7 +239,9 @@ def _evaluate_hysteresis(state: dict, decision: TradeDecision) -> dict:
     prior = history[-1] if history else None
     prior_direction = str(prior["direction"]) if prior else None
     cur_direction = _ACTION_DIRECTION.get(str(getattr(decision, "action", "")), "neutral")
-    incremental = _has_incremental_claim(getattr(decision, "reasoning", None))
+    incremental, incremental_evidence = _evaluate_incremental_evidence(
+        getattr(decision, "reasoning", None), state
+    )
     judgment = evaluate_direction_hysteresis(
         prior_direction,
         cur_direction,
@@ -146,6 +254,7 @@ def _evaluate_hysteresis(state: dict, decision: TradeDecision) -> dict:
         "prior_date": str(prior["date"]) if prior else None,
         "flip": judgment["flip"],
         "incremental_claimed": incremental,
+        "incremental_evidence": incremental_evidence,
         "needs_reaffirm": judgment["needs_reaffirm"],
         "applied": judgment["applied"],
     }

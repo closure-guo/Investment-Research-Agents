@@ -1,8 +1,9 @@
 """add-track-record-stage-c：四维切片指标（行业/市值桶/市场环境/持有期桶）。
 
 每桶输出 {样本数, 胜率, 平均超额}（n<10 标注样本不足）。纯函数离线可测：
-- industry：静态行业映射（无映射 → 未知桶；映射表配置化）
-- market_cap：外部市值（亿）→ 桶；缺 → 未知
+- industry：外部行业映射（如申万一级，无映射 → 未知桶）；fix-analysis-pipeline-gaps 6.x
+  起 MUST NOT 有硬编码缺省映射，且输出「未知」占比与覆盖不足标注
+- market_cap：外部市值（亿）优先，缺省取观点入库冻结的 ``market_cap``；缺 → 未知
 - market_environment：基准 250 日均线牛熊信号 map {prediction_id: bull|bear}
 - holding_period：resolved_at - created_at 日历天数分桶
 
@@ -12,6 +13,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -19,19 +21,8 @@ from typing import Any
 
 from finance_agent.outcome.track_record import readout
 
-# 静态行业映射（覆盖常用标的，未知标的落「未知」桶；可扩展）
-INDUSTRY_MAP: dict[str, str] = {
-    "600519": "白酒",
-    "300750": "电力设备",
-    "300308": "电子",
-    "603986": "电子",
-    "301520": "电子",
-    "688256": "计算机",
-    "002585": "医药",
-    "000858": "白酒",
-    "601318": "非银金融",
-    "600036": "银行",
-}
+# 未知占比高于该阈值 → 该维读数标注 coverage_insufficient（不作有效切片结论）
+SEGMENT_UNKNOWN_RATIO_THRESHOLD = float(os.getenv("SEGMENT_UNKNOWN_RATIO_THRESHOLD", "0.3"))
 
 MARKET_CAP_BUCKETS: tuple[tuple[str, Callable[[float], bool]], ...] = (
     ("<100亿", lambda v: v < 100),
@@ -62,6 +53,8 @@ class DimensionResult:
     buckets: list[SegmentBucket]
     total: int
     settled: int
+    unknown_ratio: float | None = None
+    coverage_insufficient: bool = False
 
 
 def _is_long_short(p: dict[str, Any]) -> bool:
@@ -138,7 +131,7 @@ def segment_by_holding(predictions: list[dict[str, Any]]) -> DimensionResult:
 def segment_by_industry(
     predictions: list[dict[str, Any]], industry_map: dict[str, str] | None = None
 ) -> DimensionResult:
-    mapping = industry_map or INDUSTRY_MAP
+    mapping = industry_map or {}
     groups: dict[str, list[dict[str, Any]]] = {}
     for p in predictions:
         ind = mapping.get(str(p.get("symbol", "")).split(".")[0], "未知")
@@ -158,10 +151,13 @@ def segment_by_market_cap(
         if v is None:
             v = caps.get(str(p.get("symbol") or ""))
         if v is None:
+            # fix-analysis-pipeline-gaps 6.x：缺省取观点入库冻结的市值（亿元）
+            v = p.get("market_cap")
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
             groups["未知"].append(p)
             continue
         for name, cond in MARKET_CAP_BUCKETS:
-            if cond(v):
+            if cond(float(v)):
                 groups[name].append(p)
                 break
     return _dimension("市值", groups)
@@ -192,7 +188,18 @@ def _dimension(name: str, groups: dict[str, list[dict[str, Any]]]) -> DimensionR
     settled = sum(
         1 for p in (x for items in groups.values() for x in items) if _win_flag(p) is not None
     )
-    return DimensionResult(dimension=name, buckets=buckets, total=total, settled=settled)
+    unknown_ratio = round(len(groups.get("未知", [])) / total, 4) if total else None
+    coverage_insufficient = (
+        unknown_ratio is not None and unknown_ratio > SEGMENT_UNKNOWN_RATIO_THRESHOLD
+    )
+    return DimensionResult(
+        dimension=name,
+        buckets=buckets,
+        total=total,
+        settled=settled,
+        unknown_ratio=unknown_ratio,
+        coverage_insufficient=coverage_insufficient,
+    )
 
 
 def market_env_signal(benchmark_closes: list[float], window: int = 250) -> str:
@@ -207,7 +214,7 @@ def market_env_signal(benchmark_closes: list[float], window: int = 250) -> str:
 def segment_all(predictions: list[dict[str, Any]], **kwargs: Any) -> list[DimensionResult]:
     return [
         segment_by_holding(predictions),
-        segment_by_industry(predictions),
+        segment_by_industry(predictions, kwargs.get("industry_map")),
         segment_by_market_cap(predictions, kwargs.get("market_caps")),
         segment_by_market_environment(predictions, kwargs.get("market_envs")),
     ]

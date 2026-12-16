@@ -109,7 +109,8 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
   const [segments, setSegments] = useState<SegmentDimension[] | null>(null)
   const [currentStance, setCurrentStance] = useState<PredictionRecord[] | null>(null)
   const [currentStanceError, setCurrentStanceError] = useState(false)
-  const [version, setVersion] = useState<number | null>(null)
+  const [version, setVersion] = useState<number | 'all' | null>(null)
+  const [trackFilter, setTrackFilter] = useState<'' | 'pool_factor' | 'user'>('')
   const [error, setError] = useState(false)
   const [sortBy, setSortBy] = useState<string>('created_at')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
@@ -118,18 +119,22 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
   const [dateTo, setDateTo] = useState('')
   const [applied, setApplied] = useState({ keyword: '', dateFrom: '', dateTo: '' })
   // update-prediction-log-tabs:状态 tab——open=当前持有(与总览卡同口径)/resolved=已判定/''=全部
-  const [statusFilter, setStatusFilter] = useState<'open' | 'resolved' | ''>('open')
+  const [statusFilter, setStatusFilter] = useState<'open' | 'resolved' | 'not_held' | ''>('open')
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   // update-track-record-display-clarity:同日重复折叠——展开组 key 集合(当前页前端作用域)
   const [expandedDups, setExpandedDups] = useState<Set<string>>(new Set())
 
-  const load = useCallback(async (ver: number | null) => {
+  const load = useCallback(async (ver: number | 'all' | null, track: '' | 'pool_factor' | 'user') => {
     setError(false)
     try {
+      const qs = new URLSearchParams()
+      if (ver !== null) qs.set('version', String(ver))
+      if (track) qs.set('analysis_track', track)
+      const q = qs.toString()
       const [ovResp, cvResp, sgResp] = await Promise.all([
-        fetch(`/api/v1/track-record/overview${ver !== null ? `?version=${ver}` : ''}`),
-        fetch('/api/v1/track-record/equity-curve'),
+        fetch(`/api/v1/track-record/overview${q ? `?${q}` : ''}`),
+        fetch(`/api/v1/track-record/equity-curve${q ? `?${q}` : ''}`),
         fetch('/api/v1/track-record/segments'),
       ])
       if (!ovResp.ok || !cvResp.ok || !sgResp.ok) throw new Error(String(ovResp.status))
@@ -160,7 +165,7 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
     }
   }, [])
 
-  useEffect(() => { void load(version) }, [load, version])
+  useEffect(() => { void load(version, trackFilter) }, [load, version, trackFilter])
 
   // 观点日志按服务端排序/过滤/分页重新拉取（add-track-record-sort-filter）
   const predictionsUrl = useCallback(() => {
@@ -171,11 +176,12 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
     if (applied.keyword) p.set('keyword', applied.keyword)
     if (applied.dateFrom) p.set('date_from', applied.dateFrom)
     if (applied.dateTo) p.set('date_to', applied.dateTo)
+    if (trackFilter) p.set('analysis_track', trackFilter)
     if (page > 1) p.set('page', String(page))
     p.set('page_size', String(PAGE_SIZE))
     const q = p.toString()
     return `/api/v1/track-record/predictions${q ? `?${q}` : ''}`
-  }, [sortBy, sortDir, applied, page, statusFilter])
+  }, [sortBy, sortDir, applied, page, statusFilter, trackFilter])
 
   useEffect(() => {
     let cancelled = false
@@ -194,7 +200,7 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
     return () => { cancelled = true }
   }, [predictionsUrl])
 
-  const onStatusTab = (tab: 'open' | 'resolved' | '') => {
+  const onStatusTab = (tab: 'open' | 'resolved' | 'not_held' | '') => {
     if (tab !== statusFilter) {
       setStatusFilter(tab)
       setPage(1)
@@ -419,22 +425,58 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
         </div>
       </div>
 
-      {/* 版本切换（P6 分段封存：统计按版本分段查看） */}
-      {versions.length > 1 && (
-        <div data-testid="track-record-version-selector" className="flex items-center gap-2 mb-4">
-          <label className="text-xs" style={{ color: 'var(--text-tertiary)' }}>版本</label>
+      {/* 政策段切换（fix-analysis-pipeline-gaps 1.x：缺省当前段，跨段需显式选「全部」并标注）
+          + 分析轨道过滤（5.x） */}
+      {(versions.length > 0 || overview?.cross_epoch) && (
+        <div data-testid="track-record-version-selector" className="flex flex-wrap items-center gap-2 mb-4">
+          {versions.length > 0 && (
+            <>
+              <label className="text-xs" style={{ color: 'var(--text-tertiary)' }}>政策段</label>
+              <select
+                value={version === null
+                  ? (overview?.version_seq != null ? String(overview.version_seq) : 'all')
+                  : String(version)}
+                onChange={e => {
+                  const raw = e.target.value
+                  setVersion(raw === 'all' ? 'all' : Number(raw))
+                }}
+                className="text-xs rounded-lg px-2 py-1 border"
+                style={{ background: 'var(--bg-overlay-l1)', color: 'var(--text-default)', borderColor: 'var(--border-neutral-l1)' }}
+                data-testid="track-record-version-select"
+              >
+                {versions.map(v => (
+                  <option key={v.agent_id} value={v.version_seq}>
+                    v{v.version_seq} {v.model_version}{v.retired_at ? '（已封存）' : '（当前）'}
+                  </option>
+                ))}
+                <option value="all">全部（跨段合计）</option>
+              </select>
+            </>
+          )}
+          {overview && (
+            <span
+              data-testid="track-record-epoch-label"
+              className="text-[10px]"
+              style={{ color: overview.cross_epoch ? 'var(--status-warning-default)' : 'var(--text-tertiary)' }}
+            >
+              {overview.cross_epoch
+                ? (overview.epochs_registered === false
+                    ? '政策段未登记：当前为跨政策段合计'
+                    : '跨政策段合计（cross_epoch）')
+                : `政策段：${overview.epoch_label ?? overview.version_seq}`}
+            </span>
+          )}
+          <label className="text-xs ml-2" style={{ color: 'var(--text-tertiary)' }}>轨道</label>
           <select
-            value={version ?? overview?.version_seq ?? ''}
-            onChange={e => setVersion(e.target.value === '' ? null : Number(e.target.value))}
+            value={trackFilter}
+            onChange={e => setTrackFilter(e.target.value as '' | 'pool_factor' | 'user')}
             className="text-xs rounded-lg px-2 py-1 border"
             style={{ background: 'var(--bg-overlay-l1)', color: 'var(--text-default)', borderColor: 'var(--border-neutral-l1)' }}
-            data-testid="track-record-version-select"
+            data-testid="track-record-track-select"
           >
-            {versions.map(v => (
-              <option key={v.agent_id} value={v.version_seq}>
-                v{v.version_seq} {v.model_version}{v.retired_at ? '（已封存）' : '（当前）'}
-              </option>
-            ))}
+            <option value="">全部轨道</option>
+            <option value="pool_factor">精选池自动分析</option>
+            <option value="user">用户分析</option>
           </select>
         </div>
       )}
@@ -485,6 +527,16 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
                     样本 {overview.avoidance.settled} 条（回避命中 {overview.avoidance.avoidance_win} / 未命中 {overview.avoidance.avoidance_loss}）
                   </div>
                 </>
+              )}
+              {overview.avoidance?.by_basis && overview.avoidance.by_basis.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-x-2 text-[10px]" data-testid="track-record-avoidance-basis" style={{ color: 'var(--text-tertiary)' }}>
+                  {overview.avoidance.by_basis.map(b => (
+                    <span key={b.basis}>
+                      {b.basis} {b.settled}
+                      {b.avoidance_rate === null ? '（样本不足）' : `（${(b.avoidance_rate * 100).toFixed(1)}%）`}
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
             <div className="rounded-xl p-4" style={{ background: 'var(--bg-overlay-l1)' }}>
@@ -647,7 +699,14 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
               <div className="grid md:grid-cols-2 gap-4">
                 {segments.map(d => (
                   <div key={d.dimension}>
-                    <div className="text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>{d.dimension}</div>
+                    <div className="text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                      {d.dimension}
+                      {d.unknown_ratio != null && (
+                        <span className="ml-2 text-[10px]" data-testid={`segment-unknown-ratio-${d.dimension}`} style={{ color: d.coverage_insufficient ? 'var(--status-warning-default)' : 'var(--text-tertiary)' }}>
+                          未知占比 {(d.unknown_ratio * 100).toFixed(0)}%{d.coverage_insufficient ? '（覆盖不足，不作结论）' : ''}
+                        </span>
+                      )}
+                    </div>
                     <table className="w-full text-xs">
                       <thead>
                         <tr style={{ color: 'var(--text-tertiary)' }}>
@@ -817,7 +876,7 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
               </div>
             </div>
             <div className="flex gap-1" role="tablist" data-testid="prediction-log-tabs">
-              {([['open', '当前持有'], ['resolved', '已判定'], ['', '全部']] as const).map(([value, label]) => (
+              {([['open', '当前持有'], ['resolved', '已判定'], ['not_held', '未及持仓'], ['', '全部']] as const).map(([value, label]) => (
                 <button
                   key={label}
                   type="button"

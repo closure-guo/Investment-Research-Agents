@@ -68,6 +68,18 @@ export function CalibrationPage({ onBack }: { onBack: () => void }) {
             </div>
           </div>
 
+          {data.width && (
+            <div className="rounded-xl p-4 mb-6 text-xs" data-testid="calibration-width" style={{ background: 'var(--bg-overlay-l1)', color: 'var(--text-secondary)' }}>
+              置信度分布宽度：p10 {fmtPct(data.width.p10)} · p50 {fmtPct(data.width.p50)} · p90 {fmtPct(data.width.p90)}；
+              ≥0.70 占 {fmtPct(data.width.share_high)}，&lt;0.40 占 {fmtPct(data.width.share_low)}。
+              {data.width.confidence_usable === false && (
+                <span className="ml-1" data-testid="calibration-width-warning" style={{ color: 'var(--status-warning-default)' }}>
+                  {data.brier_note ?? '置信度区分度不足，读数仅表征整体命中率'}
+                </span>
+              )}
+            </div>
+          )}
+
           {!hasSamples ? (
             <div className="py-16 text-center" data-testid="calibration-empty">
               <p className="text-sm" style={{ color: 'var(--text-tertiary)' }}>暂无已结算样本——完成深度分析并等待判定后，置信度校准曲线会出现在这里。</p>

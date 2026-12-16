@@ -84,6 +84,8 @@ class FamilyDbPaths(NamedTuple):
     sessions_db_path: str | Path | None = None
     execution_db_path: str | Path | None = None
     events_db_path: str | Path | None = None
+    version_seq: int | None = None
+    analysis_track: str | None = None
 
 
 FAMILY_REGISTRY: tuple[FamilySpec, ...] = (
@@ -257,12 +259,18 @@ def build_family_payload(
 # ── 族数据读取（只读；路径入参优先，缺省调用期读 env）──
 
 
-def load_prediction_samples(*, db_path: str | Path | None = None) -> list[Sample]:
+def load_prediction_samples(
+    *,
+    db_path: str | Path | None = None,
+    version_seq: int | None = None,
+    analysis_track: str | None = None,
+) -> list[Sample]:
     """观点线样本：已判定且 ``raw_return`` 非空的行（与 ``prediction_stats`` 同分母）。
 
     ``avoidance``/``unresolvable``/``duplicate_of_day``/``open`` 不进样本；结算日取
     ``resolved_at`` 前 10 字符；升序（同日按 symbol 稳定）。空库/老库无表 → 空样本
     如实返回，不抛错（API 只读面语义，缺数据由槽位 null + 原因码呈现）。
+    ``version_seq`` 给定 → 只取该政策段样本（fix-analysis-pipeline-gaps 1.x）。
     """
     from finance_agent.outcome.track_record.model import _connect, _default_db_path
 
@@ -271,12 +279,24 @@ def load_prediction_samples(*, db_path: str | Path | None = None) -> list[Sample
         return []
     conn = _connect(path)
     try:
-        rows = conn.execute(
+        sql = (
             "SELECT symbol, resolved_at, raw_return FROM predictions"
             " WHERE status IN ('resolved_win','resolved_loss','resolved_neutral')"
             " AND raw_return IS NOT NULL AND resolved_at IS NOT NULL"
-            " ORDER BY resolved_at ASC, symbol ASC"
-        ).fetchall()
+            # fix-analysis-pipeline-gaps 2.x：存量零持仓 superseded 行不计样本
+            " AND NOT (status='resolved_neutral' AND resolution_rule='superseded'"
+            " AND settle_entry_price IS NOT NULL AND exit_price IS NOT NULL"
+            " AND ABS(exit_price - settle_entry_price) < 1e-9)"
+        )
+        params: tuple[Any, ...] = ()
+        if version_seq is not None:
+            sql += " AND version_seq=?"
+            params = (version_seq,)
+        if analysis_track is not None:
+            sql += " AND analysis_track=?"
+            params = (*params, analysis_track)
+        sql += " ORDER BY resolved_at ASC, symbol ASC"
+        rows = conn.execute(sql, params).fetchall()
     except sqlite3.OperationalError:  # 老库无 predictions 表：按无样本如实返回
         logger.warning("predictions 表不可读，观点线样本按空处理: %s", path)
         return []
@@ -314,7 +334,11 @@ def load_execution_samples(*, db_path: str | Path | None = None) -> list[Sample]
     return samples
 
 
-def _prediction_win_rate(db_path: str | Path | None) -> float | None:
+def _prediction_win_rate(
+    db_path: str | Path | None,
+    version_seq: int | None = None,
+    analysis_track: str | None = None,
+) -> float | None:
     """观点线展示胜率：复用 ``prediction_stats`` 口径（long/short 已判定分母），仅展示。
 
     MUST NOT 进入自动处置/门禁/告警（spec 胜率定位）；空库/无表 → None。
@@ -325,7 +349,9 @@ def _prediction_win_rate(db_path: str | Path | None) -> float | None:
     if not path.exists():
         return None
     try:
-        value = prediction_stats(db_path=path).get("win_rate")
+        value = prediction_stats(
+            db_path=path, version_seq=version_seq, analysis_track=analysis_track
+        ).get("win_rate")
     except sqlite3.OperationalError:  # 老库无 predictions 表
         logger.warning("predictions 表不可读，观点线胜率按 null 返回: %s", path)
         return None
@@ -405,9 +431,19 @@ def _position_symbols(db_path: str | Path | None) -> list[str]:
 
 def _read_predictions_family(paths: FamilyDbPaths) -> FamilyReadings:
     """观点线装载（数据源 ``predictions``）：样本 + 最近样本标的 + 展示胜率。"""
-    samples = load_prediction_samples(db_path=paths.sessions_db_path)
+    samples = load_prediction_samples(
+        db_path=paths.sessions_db_path,
+        version_seq=paths.version_seq,
+        analysis_track=paths.analysis_track,
+    )
     return FamilyReadings(
-        samples, _recent_symbols(samples), _prediction_win_rate(paths.sessions_db_path)
+        samples,
+        _recent_symbols(samples),
+        _prediction_win_rate(
+            paths.sessions_db_path,
+            version_seq=paths.version_seq,
+            analysis_track=paths.analysis_track,
+        ),
     )
 
 
@@ -467,6 +503,8 @@ def get_scorecards(
     execution_db_path: str | Path | None = None,
     snapshot_db_path: str | Path | None = None,
     events_db_path: str | Path | None = None,
+    version_seq: int | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """注册表全族四槽成绩单（只读；族序 = 注册表序，未注册数据源不出现在输出中）。
 
@@ -474,9 +512,16 @@ def get_scorecards(
     未接线数据源 → 该族四槽 null + ``no_loader``（空壳语义，不抛错）。各库路径缺省
     由数据读取层调用期读 env（``SESSIONS_DB_PATH`` / ``EXECUTION_DB_PATH`` /
     ``SNAPSHOT_DB_PATH`` / ``EVENTS_DB_PATH``）。任一槽缺数据以 null + 原因码如实返回，
-    MUST NOT 整体报错。
+    MUST NOT 整体报错。``version_seq`` 给定 → 观点线只取该政策段样本
+    （fix-analysis-pipeline-gaps 1.x；其余族口径不变）。
     """
-    reading_paths = FamilyDbPaths(sessions_db_path, execution_db_path, events_db_path)
+    reading_paths = FamilyDbPaths(
+        sessions_db_path,
+        execution_db_path,
+        events_db_path,
+        version_seq=version_seq,
+        analysis_track=analysis_track,
+    )
     families: list[dict[str, Any]] = []
     for spec in FAMILY_REGISTRY:
         loader = _LOADERS.get(spec.data_source)

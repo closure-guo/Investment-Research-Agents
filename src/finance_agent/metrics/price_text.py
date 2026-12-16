@@ -223,6 +223,9 @@ NON_PRICE_KEYWORDS: tuple[str, ...] = (
     "dea",
     "pe",
     "pb",
+    # fix-analysis-pipeline-gaps 14.x（603390 12-08 首轮实证）：盈利/估值倍数的
+    # 外文缩写（如「净债务/EBITDA -2.56」）的数值是倍数不是价位
+    "ebitda",
     "roe",
     "roa",
     # peg 为 11-12 终裁 605033 实证补充（#588）：辩论双方全程在用的「PEG≈2.07」
@@ -256,6 +259,9 @@ NON_PRICE_KEYWORDS: tuple[str, ...] = (
     "收益率",
     "利率",
     "利润率",
+    # fix-analysis-pipeline-gaps 14.x（603390 12-08 实证）：「经营现金流与净利润之比
+    # 回升至 1 以上」的阈值 1 是比率阈值不是价位——「之比」比值语境归入非价格关键词窗
+    "之比",
     "毛利",
     "净利",
     "营收",
@@ -413,6 +419,17 @@ def overlaps(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
     return any(start < e and end > s for s, e in spans)
 
 
+def _is_percentage_point_suffix(text: str, j: int) -> bool:
+    """百分点单位（fix-analysis-pipeline-gaps 14.x，605162 12-09 实证）：``pp``
+    （大小写、后不接 ASCII 字母数字，防 ``1ppp`` 类标识符）或「个百分点」。"""
+    if text.startswith("个百分点", j):
+        return True
+    if text[j : j + 2].lower() == "pp":
+        nxt = text[j + 2] if j + 2 < len(text) else ""
+        return not (nxt.isascii() and nxt.isalnum())
+    return False
+
+
 def non_price_context(text: str, span: tuple[int, int]) -> bool:
     """邻接/关键词量纲归类：百分比、倍率、比值、日期、非价格指标语境 → True。"""
     start, end = span
@@ -431,6 +448,8 @@ def non_price_context(text: str, span: tuple[int, int]) -> bool:
     while j < len(text) and text[j] == " ":
         j += 1
     if j < len(text) and text[j] in NON_PRICE_SUFFIX:
+        return True
+    if j < len(text) and _is_percentage_point_suffix(text, j):
         return True
     window = text[max(0, start - 8) : start].lower()
     return any(keyword in window for keyword in NON_PRICE_KEYWORDS)
