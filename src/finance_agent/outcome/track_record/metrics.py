@@ -349,6 +349,7 @@ def build_equity_curve_points(
     calendar_dates: list[str] | None = None,
     benchmark_by_date: dict[str, float] | None = None,
     exclude_version_not: int | None = None,
+    exclude_track_not: str | None = None,
 ) -> list[dict[str, Any]]:
     """读库内全部 daily_marks → 净值点序列（供 equity_curve 表与 API 共用）。
 
@@ -356,12 +357,14 @@ def build_equity_curve_points(
     退化为 marks-only 口径。neutral 方向观点一律排除（incident 032 根因 A）；
     duplicate_of_day 行部署前残留的 marks 一并排除（§1.9-v2）——superseded
     行读数合法，保留。``exclude_version_not`` 给定时额外排除该政策段以外的
-    观点（fix-analysis-pipeline-gaps 1.x：按段起算，净值为段内口径）。
+    观点（fix-analysis-pipeline-gaps 1.x：按段起算，净值为段内口径）；
+    ``exclude_track_not`` 给定时额外排除该分析轨道以外的观点（5.x 同款）。
     """
     from finance_agent.outcome.track_record.model import (
         duplicate_prediction_ids,
         list_daily_marks,
         prediction_ids_by_direction,
+        prediction_ids_not_in_track,
         prediction_ids_not_in_version,
         prediction_symbols,
     )
@@ -372,6 +375,8 @@ def build_equity_curve_points(
     )
     if exclude_version_not is not None:
         excl = excl | prediction_ids_not_in_version(exclude_version_not, db_path=db_path)
+    if exclude_track_not is not None:
+        excl = excl | prediction_ids_not_in_track(exclude_track_not, db_path=db_path)
     return compute_metrics_from_marks(
         marks,
         calendar_dates=calendar_dates,

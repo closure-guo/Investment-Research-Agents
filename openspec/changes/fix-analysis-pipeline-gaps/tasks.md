@@ -39,18 +39,18 @@
 
 ## 4. P0-D 回避依据分桶（track-record / 提示词）
 
-- [ ] 4.1 失败测试：终稿申报 `avoidance_basis` → 入库写入并冻结；未申报 → `other` 且不打回
-- [ ] 4.2 失败测试：回避统计按桶输出，桶内已判定数不足门槛时正确率置空
-- [ ] 4.3 `TradeDecision` 增加可选字段 `avoidance_basis`（枚举校验，非法值归 `other`）
+- [x] 4.1 失败测试：终稿申报 `avoidance_basis` → 入库写入并冻结；未申报 → `other` 且不打回
+- [x] 4.2 失败测试：回避统计按桶输出，桶内已判定数不足门槛时正确率置空
+- [x] 4.3 `TradeDecision` 增加可选字段 `avoidance_basis`（枚举校验，非法值归 `other`）
 - [ ] 4.4 risk_judge 提示词增加申报条款（权威源 `src/finance_agent/prompts/`），执行 `uv run python scripts/deploy_prompts.py`
-- [ ] 4.5 实现分桶统计与 API
+- [x] 4.5 实现分桶统计与 API
 - [ ] 4.6 前端：回避依据分桶表
 
 ## 5. P0-E 观点分析轨道标签（track-record）
 
-- [ ] 5.1 失败测试：`auto_pool` / `auto_pool_microcap` → `pool_factor`，其余 → `user`，随快照冻结
-- [ ] 5.2 失败测试：列表按 `analysis_track` 过滤；总览 / 净值 / 成绩单按轨道取样本并标注
-- [ ] 5.3 实现映射、过滤与存量回填（按会话 `source`）
+- [x] 5.1 失败测试：`auto_pool` / `auto_pool_microcap` → `pool_factor`，其余 → `user`，随快照冻结
+- [x] 5.2 失败测试：列表按 `analysis_track` 过滤；总览 / 净值 / 成绩单按轨道取样本并标注
+- [x] 5.3 实现映射、过滤与存量回填（按会话 `source`）
 - [ ] 5.4 前端：轨道过滤与标注
 
 ## 6. P0-F 切片维度数据源（track-record-segments）

@@ -2658,7 +2658,9 @@ def _resolve_epoch_filter(version: str | None) -> tuple[int | None, bool, bool, 
 
 @app.get("/api/v1/track-record/overview")
 async def track_record_overview(
-    source: str | None = None, version: str | None = None
+    source: str | None = None,
+    version: str | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """add-track-record:战绩总览(胜率/超额/样本量 + as_of + 免责声明)。
 
@@ -2686,11 +2688,17 @@ async def track_record_overview(
         source_type=source,
         version_seq=version_seq,
         horizon_days=DEFAULT_HORIZON_DAYS,
+        analysis_track=analysis_track,
     )
     settled = stats["settled"]
     insufficient = settled < readout.MIN_SETTLED_FOR_WINRATE  # §1.9 红线唯一真相源（C6① 归一）
-    avoidance = await asyncio.to_thread(avoidance_stats, source, None, version_seq)
-    legacy_all = await asyncio.to_thread(prediction_stats, source, None, version_seq)
+    avoidance = await asyncio.to_thread(avoidance_stats, source, None, version_seq, analysis_track)
+    legacy_all = await asyncio.to_thread(
+        prediction_stats,
+        source_type=source,
+        version_seq=version_seq,
+        analysis_track=analysis_track,
+    )
     metrics = await asyncio.to_thread(get_latest_metrics)
     # as_of = 指标所依据净值数据日期，SHALL NOT 用快照写入日期冒充（incident 032）。
     latest_curve_date = await asyncio.to_thread(latest_equity_date)
@@ -2743,7 +2751,11 @@ async def track_record_overview(
         # 只做多可执行净值（赚钱口径）+ 方向分拆胜率（判断力口径，§1.25）
         "executable": executable,
         "win_rate_by_direction": await asyncio.to_thread(
-            direction_win_rate, source, None, version_seq
+            direction_win_rate,
+            source,
+            None,
+            version_seq,
+            analysis_track=analysis_track,
         ),
         # 三口径净值：记分卡 vs 仿真成交 + 共同窗口拆分（口径差 / 真实执行差 / 总差）
         "paper": await asyncio.to_thread(_paper_overview_block, as_of, long_only_map or None),
@@ -2763,6 +2775,7 @@ async def track_record_overview(
         "epochs_registered": epochs_registered,
         "cross_epoch": cross_epoch,
         "epoch_label": epoch_label,
+        "analysis_track": analysis_track,
         "versions": await asyncio.to_thread(list_agents),
         # Δ2 口径字段：回避正确率独立（门控同胜率）+ 头条窗口 + 跨口径存量披露
         # 门槛 10 唯一真相源：outcome/track_record/readout.MIN_SETTLED_FOR_WINRATE（C6① 归一；
@@ -2780,7 +2793,9 @@ async def track_record_overview(
 
 
 @app.get("/api/v1/track-record/equity-curve")
-async def track_record_equity_curve(version: str | None = None) -> dict[str, Any]:
+async def track_record_equity_curve(
+    version: str | None = None, analysis_track: str | None = None
+) -> dict[str, Any]:
     """add-track-record-stage-b:净值曲线(agent 组合 vs 基准,首个盯市日归一 1.0)。
 
     数据来自 equity_curve 表(daily-marking 日批落库);无净值点时返回空数组。
@@ -2788,11 +2803,12 @@ async def track_record_equity_curve(version: str | None = None) -> dict[str, Any
     fix-analysis-pipeline-gaps 1.x：缺省取当前政策段 —— 由 daily_marks 即时
     重算并排除段外观点（起点为段内首个盯市日，归一 1.0）；`version=all` 或
     政策段未登记时沿用持久化 equity_curve 表（跨段全量）。
+    5.x：`analysis_track` 给定时同口径从 daily_marks 重算并排除轨道外观点。
     """
     version_seq, epochs_registered, cross_epoch, epoch_label = await asyncio.to_thread(
         _resolve_epoch_filter, version
     )
-    if version_seq is None:
+    if version_seq is None and analysis_track is None:
         rows = await asyncio.to_thread(list_equity_curve)
         points = [
             {
@@ -2806,7 +2822,9 @@ async def track_record_equity_curve(version: str | None = None) -> dict[str, Any
         from finance_agent.outcome.track_record.metrics import build_equity_curve_points
 
         nav_points = await asyncio.to_thread(
-            build_equity_curve_points, exclude_version_not=version_seq
+            build_equity_curve_points,
+            exclude_version_not=version_seq,
+            exclude_track_not=analysis_track,
         )
         points = [
             {
@@ -2824,6 +2842,7 @@ async def track_record_equity_curve(version: str | None = None) -> dict[str, Any
         "epochs_registered": epochs_registered,
         "cross_epoch": cross_epoch,
         "epoch_label": epoch_label,
+        "analysis_track": analysis_track,
     }
 
 
@@ -2970,10 +2989,12 @@ async def track_record_predictions(
     keyword: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """add-track-record:观点日志列表(默认全部状态,含 loss)。
     add-track-record-sort-filter:可选 sort_by/sort_dir/keyword/date_from/date_to,
-    缺省回退 created_at DESC;total 反映过滤后子集。分页上限 50。"""
+    缺省回退 created_at DESC;total 反映过滤后子集。分页上限 50。
+    fix-analysis-pipeline-gaps 5.x：可选 analysis_track 过滤。"""
     page = max(1, page)
     limit = max(1, min(page_size, 50))
     offset = (page - 1) * limit
@@ -2989,6 +3010,7 @@ async def track_record_predictions(
         keyword=keyword,
         date_from=date_from,
         date_to=date_to,
+        analysis_track=analysis_track,
     )
     total = await asyncio.to_thread(
         count_predictions,
@@ -2998,6 +3020,7 @@ async def track_record_predictions(
         keyword=keyword,
         date_from=date_from,
         date_to=date_to,
+        analysis_track=analysis_track,
     )
     return {
         "predictions": items,
@@ -3035,25 +3058,30 @@ async def track_record_current(source: str | None = None) -> dict[str, Any]:
 
 
 @app.get("/api/scorecards")
-async def get_scorecards_endpoint(version: str | None = None) -> dict[str, Any]:
+async def get_scorecards_endpoint(
+    version: str | None = None, analysis_track: str | None = None
+) -> dict[str, Any]:
     """策略族成绩单（只读）：注册表全族四槽读数 + 口径注释；空数据族如实返回。
 
     fix-analysis-pipeline-gaps 1.x：观点线样本按政策段过滤（缺省当前段，
     `version=all` 全段并标注 cross_epoch）；输出带 version_seq / epoch_label /
-    epochs_registered / cross_epoch。
+    epochs_registered / cross_epoch。5.x：`analysis_track` 过滤观点线样本。
     """
     from finance_agent.outcome.scorecards import get_scorecards
 
     version_seq, epochs_registered, cross_epoch, epoch_label = await asyncio.to_thread(
         _resolve_epoch_filter, version
     )
-    data = await asyncio.to_thread(get_scorecards, version_seq=version_seq)
+    data = await asyncio.to_thread(
+        get_scorecards, version_seq=version_seq, analysis_track=analysis_track
+    )
     return {
         **data,
         "version_seq": version_seq,
         "epochs_registered": epochs_registered,
         "cross_epoch": cross_epoch,
         "epoch_label": epoch_label,
+        "analysis_track": analysis_track,
     }
 
 

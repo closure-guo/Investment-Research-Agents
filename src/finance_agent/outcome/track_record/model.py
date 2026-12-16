@@ -74,6 +74,9 @@ PREDICTIONS_STATUSES = (
     # fix-analysis-pipeline-gaps 2.x：零持仓 superseded 终态（入场日=退出日，无结算读数）
     "not_held",
 )
+# fix-analysis-pipeline-gaps 4.x：回避依据分桶的样本门槛（桶内已判定数 < 门槛 → 正确率 null）
+AVOIDANCE_BASIS_MIN_SETTLED = int(__import__("os").getenv("AVOIDANCE_BASIS_MIN_SETTLED", "10"))
+
 _FROZEN_FIELDS = (
     "direction",
     "entry_price",
@@ -86,6 +89,10 @@ _FROZEN_FIELDS = (
     "session_id",
     "trigger_high",
     "trigger_low",
+    # fix-analysis-pipeline-gaps 4.x：回避依据入库即冻结
+    "avoidance_basis",
+    # fix-analysis-pipeline-gaps 5.x：分析轨道入库即冻结
+    "analysis_track",
 )
 _MUTABLE_FIELDS = (
     "status",
@@ -224,6 +231,8 @@ def init_track_record_tables(db_path: str | Path | None = None) -> None:
         _migrate_trigger_tracking_columns(conn)
         _migrate_lane_column(conn)
         _migrate_agent_epoch_column(conn)
+        _migrate_avoidance_basis_column(conn)
+        _migrate_analysis_track_column(conn)
         conn.commit()
     finally:
         conn.close()
@@ -331,6 +340,32 @@ def _migrate_agent_epoch_column(conn: sqlite3.Connection) -> None:
     """
     cols = {r[1] for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
     for col, ddl in _AGENT_EPOCH_COLUMNS:
+        if col not in cols:
+            conn.execute(ddl)
+
+
+# ── fix-analysis-pipeline-gaps 4.x：predictions.avoidance_basis 回避依据列（幂等迁移）──
+_AVOIDANCE_BASIS_COLUMN = (
+    ("avoidance_basis", "ALTER TABLE predictions ADD COLUMN avoidance_basis TEXT"),
+)
+
+
+def _migrate_avoidance_basis_column(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+    for col, ddl in _AVOIDANCE_BASIS_COLUMN:
+        if col not in cols:
+            conn.execute(ddl)
+
+
+# ── fix-analysis-pipeline-gaps 5.x：predictions.analysis_track 分析轨道列（幂等迁移）──
+_ANALYSIS_TRACK_COLUMN = (
+    ("analysis_track", "ALTER TABLE predictions ADD COLUMN analysis_track TEXT"),
+)
+
+
+def _migrate_analysis_track_column(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)").fetchall()}
+    for col, ddl in _ANALYSIS_TRACK_COLUMN:
         if col not in cols:
             conn.execute(ddl)
 
@@ -1163,8 +1198,9 @@ def insert_prediction(
                  entry_price, target_price, horizon_days, confidence, benchmark,
                  rationale_snapshot, langfuse_trace_id, status, created_at, updated_at,
                  resolution_rule, version_seq, snapshot_hash,
-                 session_id, lane, trigger_high, trigger_low
-               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 session_id, lane, trigger_high, trigger_low, avoidance_basis,
+                 analysis_track
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 prediction_id,
                 record["source_type"],
@@ -1190,6 +1226,8 @@ def insert_prediction(
                 record.get("lane") or "main",
                 record.get("trigger_high"),
                 record.get("trigger_low"),
+                record.get("avoidance_basis"),
+                record.get("analysis_track"),
             ),
         )
         conn.commit()
@@ -1285,6 +1323,7 @@ def _prediction_filters(
     keyword: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    analysis_track: str | None = None,
 ) -> tuple[list[str], list[Any]]:
     """构造 predictions 查询的 WHERE 子句与参数（list/count 共用）。"""
     clauses: list[str] = []
@@ -1302,6 +1341,9 @@ def _prediction_filters(
     if source_type:
         clauses.append("source_type = ?")
         params.append(source_type)
+    if analysis_track:
+        clauses.append("analysis_track = ?")
+        params.append(analysis_track)
     if keyword:
         kw = f"%{keyword}%"
         label_parts = ["(symbol LIKE ? OR symbol_name LIKE ?)"]
@@ -1378,6 +1420,7 @@ def list_predictions(
     keyword: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    analysis_track: str | None = None,
 ) -> list[dict[str, Any]]:
     # 上限 100_000:add-prediction-pool-integrity P1——生产库已 127 行,旧钳 100 会把
     # 显著性端点(limit=10000)静默截到 100 行、丢最老结算月。仅放宽上限:默认 50 不动,
@@ -1395,7 +1438,7 @@ def list_predictions(
             init_track_record_tables(db_path)
             conn = _connect(db_path)
         clauses, params = _prediction_filters(
-            ticker, status, source_type, keyword, date_from, date_to
+            ticker, status, source_type, keyword, date_from, date_to, analysis_track
         )
         sql = "SELECT * FROM predictions"
         if clauses:
@@ -1445,12 +1488,13 @@ def count_predictions(
     date_from: str | None = None,
     date_to: str | None = None,
     db_path: str | Path | None = None,
+    analysis_track: str | None = None,
 ) -> int:
     """返回过滤后观点总数（供 API 分页 total 使用）。"""
     conn = _connect(db_path)
     try:
         clauses, params = _prediction_filters(
-            ticker, status, source_type, keyword, date_from, date_to
+            ticker, status, source_type, keyword, date_from, date_to, analysis_track
         )
         sql = "SELECT COUNT(*) FROM predictions"
         if clauses:
@@ -1527,6 +1571,7 @@ def prediction_stats(
     db_path: str | Path | None = None,
     version_seq: int | None = None,
     horizon_days: int | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """胜率/超额聚合。胜率只基于 long/short 的 resolved_win/resolved_loss;
     neutral/unresolvable 不进分母。avg_excess 人口 = long/short 三态
@@ -1557,6 +1602,9 @@ def prediction_stats(
         if horizon_days is not None:
             cond += " AND horizon_days=?"
             params.append(horizon_days)
+        if analysis_track is not None:
+            cond += " AND analysis_track=?"
+            params.append(analysis_track)
         where = " WHERE 1=1" + cond
         src_cond = cond  # 除 COUNT(*) 无 WHERE 的查询外，条件部分相同
         ls = " AND direction IN ('long','short')"  # 主指标人口限可执行决策(§1.9①)
@@ -1639,6 +1687,7 @@ def direction_win_rate(
     db_path: str | Path | None = None,
     version_seq: int | None = None,
     horizon_days: int | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """按方向分拆的胜率（long / short 各自）；合并 ``win_rate`` 口径不变（§1.25）。
 
@@ -1661,6 +1710,9 @@ def direction_win_rate(
     if horizon_days is not None:
         cond += " AND horizon_days=?"
         params.append(horizon_days)
+    if analysis_track is not None:
+        cond += " AND analysis_track=?"
+        params.append(analysis_track)
     out: dict[str, dict[str, Any]] = {}
     conn = _connect(db_path)
     try:
@@ -1695,11 +1747,14 @@ def avoidance_stats(
     source_type: str | None = None,
     db_path: str | Path | None = None,
     version_seq: int | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """neutral 观点回避正确率：avoidance_win/(avoidance_win+avoidance_loss)。
 
     avoidance_neutral 与未判定(avoidance_status IS NULL)不进分母、不计 settled;
     分母为 0 → avoidance_rate=None。作为独立辅助指标(§1.9②),SHALL NOT 混入胜率。
+    fix-analysis-pipeline-gaps 4.x：追加按 avoidance_basis 分桶的 ``by_basis``
+    （桶内已判定数 < 门槛 → 正确率 null + insufficient_sample）。
     """
     conn = _connect(db_path)
     try:
@@ -1711,6 +1766,9 @@ def avoidance_stats(
         if version_seq is not None:
             cond += " AND version_seq=?"
             params.append(version_seq)
+        if analysis_track is not None:
+            cond += " AND analysis_track=?"
+            params.append(analysis_track)
         rows = conn.execute(
             f"SELECT avoidance_status, COUNT(*) FROM predictions WHERE avoidance_status IS NOT NULL{cond} GROUP BY avoidance_status",  # noqa: S608
             params,
@@ -1719,13 +1777,60 @@ def avoidance_stats(
         wins = int(counts.get("avoidance_win", 0))
         losses = int(counts.get("avoidance_loss", 0))
         settled = wins + losses
+        bucket_rows = conn.execute(
+            "SELECT COALESCE(NULLIF(avoidance_basis,''),'other') AS basis, avoidance_status, COUNT(*)"
+            f" FROM predictions WHERE avoidance_status IS NOT NULL{cond} GROUP BY 1, 2",  # noqa: S608
+            params,
+        ).fetchall()
+        buckets: dict[str, dict[str, int]] = {}
+        for r in bucket_rows:
+            b = buckets.setdefault(str(r[0]), {"win": 0, "loss": 0, "neutral": 0})
+            status = str(r[1])
+            if status == "avoidance_win":
+                b["win"] += int(r[2])
+            elif status == "avoidance_loss":
+                b["loss"] += int(r[2])
+            elif status == "avoidance_neutral":
+                b["neutral"] += int(r[2])
+        by_basis: list[dict[str, Any]] = []
+        for basis in sorted(buckets):
+            b = buckets[basis]
+            b_settled = b["win"] + b["loss"]
+            insufficient = b_settled < AVOIDANCE_BASIS_MIN_SETTLED
+            by_basis.append(
+                {
+                    "basis": basis,
+                    "settled": b_settled,
+                    "avoidance_win": b["win"],
+                    "avoidance_loss": b["loss"],
+                    "avoidance_neutral": b["neutral"],
+                    "avoidance_rate": None
+                    if insufficient or not b_settled
+                    else round(b["win"] / b_settled, 4),
+                    "insufficient_sample": insufficient,
+                }
+            )
         return {
             "avoidance_win": wins,
             "avoidance_loss": losses,
             "avoidance_neutral": int(counts.get("avoidance_neutral", 0)),
             "settled": settled,
             "avoidance_rate": round(wins / settled, 4) if settled else None,
+            "by_basis": by_basis,
         }
+    finally:
+        conn.close()
+
+
+def prediction_ids_not_in_track(analysis_track: str, db_path: str | Path | None = None) -> set[str]:
+    """不属于指定分析轨道的观点 id 集合（净值按轨道重算时的排除集）。"""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT prediction_id FROM predictions WHERE analysis_track IS NULL OR analysis_track<>?",
+            (analysis_track,),
+        ).fetchall()
+        return {str(r["prediction_id"]) for r in rows}
     finally:
         conn.close()
 

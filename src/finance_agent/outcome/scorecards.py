@@ -85,6 +85,7 @@ class FamilyDbPaths(NamedTuple):
     execution_db_path: str | Path | None = None
     events_db_path: str | Path | None = None
     version_seq: int | None = None
+    analysis_track: str | None = None
 
 
 FAMILY_REGISTRY: tuple[FamilySpec, ...] = (
@@ -259,7 +260,10 @@ def build_family_payload(
 
 
 def load_prediction_samples(
-    *, db_path: str | Path | None = None, version_seq: int | None = None
+    *,
+    db_path: str | Path | None = None,
+    version_seq: int | None = None,
+    analysis_track: str | None = None,
 ) -> list[Sample]:
     """观点线样本：已判定且 ``raw_return`` 非空的行（与 ``prediction_stats`` 同分母）。
 
@@ -288,6 +292,9 @@ def load_prediction_samples(
         if version_seq is not None:
             sql += " AND version_seq=?"
             params = (version_seq,)
+        if analysis_track is not None:
+            sql += " AND analysis_track=?"
+            params = (*params, analysis_track)
         sql += " ORDER BY resolved_at ASC, symbol ASC"
         rows = conn.execute(sql, params).fetchall()
     except sqlite3.OperationalError:  # 老库无 predictions 表：按无样本如实返回
@@ -328,7 +335,9 @@ def load_execution_samples(*, db_path: str | Path | None = None) -> list[Sample]
 
 
 def _prediction_win_rate(
-    db_path: str | Path | None, version_seq: int | None = None
+    db_path: str | Path | None,
+    version_seq: int | None = None,
+    analysis_track: str | None = None,
 ) -> float | None:
     """观点线展示胜率：复用 ``prediction_stats`` 口径（long/short 已判定分母），仅展示。
 
@@ -340,7 +349,9 @@ def _prediction_win_rate(
     if not path.exists():
         return None
     try:
-        value = prediction_stats(db_path=path, version_seq=version_seq).get("win_rate")
+        value = prediction_stats(
+            db_path=path, version_seq=version_seq, analysis_track=analysis_track
+        ).get("win_rate")
     except sqlite3.OperationalError:  # 老库无 predictions 表
         logger.warning("predictions 表不可读，观点线胜率按 null 返回: %s", path)
         return None
@@ -420,11 +431,19 @@ def _position_symbols(db_path: str | Path | None) -> list[str]:
 
 def _read_predictions_family(paths: FamilyDbPaths) -> FamilyReadings:
     """观点线装载（数据源 ``predictions``）：样本 + 最近样本标的 + 展示胜率。"""
-    samples = load_prediction_samples(db_path=paths.sessions_db_path, version_seq=paths.version_seq)
+    samples = load_prediction_samples(
+        db_path=paths.sessions_db_path,
+        version_seq=paths.version_seq,
+        analysis_track=paths.analysis_track,
+    )
     return FamilyReadings(
         samples,
         _recent_symbols(samples),
-        _prediction_win_rate(paths.sessions_db_path, version_seq=paths.version_seq),
+        _prediction_win_rate(
+            paths.sessions_db_path,
+            version_seq=paths.version_seq,
+            analysis_track=paths.analysis_track,
+        ),
     )
 
 
@@ -485,6 +504,7 @@ def get_scorecards(
     snapshot_db_path: str | Path | None = None,
     events_db_path: str | Path | None = None,
     version_seq: int | None = None,
+    analysis_track: str | None = None,
 ) -> dict[str, Any]:
     """注册表全族四槽成绩单（只读；族序 = 注册表序，未注册数据源不出现在输出中）。
 
@@ -496,7 +516,11 @@ def get_scorecards(
     （fix-analysis-pipeline-gaps 1.x；其余族口径不变）。
     """
     reading_paths = FamilyDbPaths(
-        sessions_db_path, execution_db_path, events_db_path, version_seq=version_seq
+        sessions_db_path,
+        execution_db_path,
+        events_db_path,
+        version_seq=version_seq,
+        analysis_track=analysis_track,
     )
     families: list[dict[str, Any]] = []
     for spec in FAMILY_REGISTRY:

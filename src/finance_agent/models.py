@@ -189,6 +189,19 @@ class TradeEvidenceRef(BaseModel):
         return _SOURCE_ALIASES.get(norm, norm)
 
 
+# fix-analysis-pipeline-gaps 4.x：回避依据枚举（中性/回避类终稿的结构化主因，单值）
+AVOIDANCE_BASIS_VALUES: tuple[str, ...] = (
+    "parameter_gap",
+    "technique_unconfirmed",
+    "evidence_balanced",
+    "valuation_odds",
+    "data_insufficient",
+    "risk_event",
+    "holdings_unknown",
+    "other",
+)
+
+
 class TradeDecision(BaseModel):
     """Layer III (Trader) / Layer IV (Risk Judge) 的交易决策。
 
@@ -243,6 +256,20 @@ class TradeDecision(BaseModel):
     @classmethod
     def _normalize_trigger_low(cls, value: object) -> object:
         return cls._coerce_trigger_level(value)
+
+    # fix-analysis-pipeline-gaps 4.x：回避依据（watch/hold 终稿的结构化主因；可选字段）
+    avoidance_basis: str | None = None
+
+    @field_validator("avoidance_basis", mode="before")
+    @classmethod
+    def _normalize_avoidance_basis(cls, value: object) -> str | None:
+        """枚举外取值归 other；None/空白 → None（入库层把未申报的回避类观点归 other）。"""
+        if value is None or isinstance(value, bool):
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        return text if text in AVOIDANCE_BASIS_VALUES else "other"
 
     @field_validator("sell_type", mode="before")
     @classmethod
