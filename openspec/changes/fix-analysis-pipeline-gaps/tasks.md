@@ -122,7 +122,7 @@
 ## 15. 收口
 
 - [ ] 15.1 `uv run ruff check`、`uv run ruff format --check`、`uv run mypy`、`uv run pytest` 全量通过
-- [ ] 15.2 E2E 门禁（交互类变更）：战绩页 / 校准页 / daily-ops / screening 相关 spec 全绿
+- [x] 15.2 E2E 门禁（交互类变更）：战绩页 / 校准页 / daily-ops / screening 相关 spec 全绿
 - [x] 15.3 人工验证报告落 `tests/validation/fix-analysis-pipeline-gaps-validation.md`
 - [ ] 15.4 分批部署（按 design「Migration Plan」，避开日批窗口，部署前查无 running 会话与作业）
 - [ ] 15.5 各批读数复盘：汇总 G1–G9 读数，达标者另立 delta
