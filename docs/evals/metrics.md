@@ -711,6 +711,18 @@ date×code 格。快照缺数空洞（BSE 断档、退市缺行、次新股上�
 
 **不变项**：结算/判定状态机、T+20、基准 000300.SH、`equity_curve` 持久化、paper broker、合并 `win_rate` 口径。
 
+### 1.26 市值分桶口径（fix-analysis-pipeline-gaps 6.x，2026-12-16 登记）
+
+切片维度「市值」的口径：观点**入库时**冻结总市值（亿元；来源为行情 quote 主源 `market_cap` 字段 ÷1e8，缺失或非正 → NULL 不回填）；分桶边界沿用 `<100亿` / `100-500亿` / `500亿+` / `未知`；未知占比 > 30%（`SEGMENT_UNKNOWN_RATIO_THRESHOLD`）该维读数标 `coverage_insufficient`（不作有效切片结论）。行业维度口径同步改为主源 `security_master.industry_l1`（申万一级，PR #652），**不再使用硬编码 INDUSTRY_MAP**。判定先于展示，仅观测。
+
+### 1.27 池分析裁决前向收益与 pass−reject 差值口径（fix-analysis-pipeline-gaps 13.x，2026-12-16 登记；G1 预登记）
+
+回答「因子池的选股边际有没有被 LLM 否决吃掉」。完成会话终稿动作 `buy` → `pass`，其余 → `reject`，记入 `pool_verdict_forward`（键 `(trade_date, symbol)`）。前向收益 `fwd_t1/5/20 = close_qfq[t+h]/close_qfq[t] − 1`，t = 池批次日，与 §1.13/L2 前向记账同源同口径；全池基准取同 `(trade_date, pool, horizon)` 的 `l2_forward_scorecard.universe_mean`，超额 = 样本前向 − 同期基准。聚合返回两组 `{n, mean, mean_excess}` 与 `pass − reject` 差值；任一组 n < 30 → 差值 null + `insufficient_sample`。**G1 预登记判据**：主档 T+5 与 T+20 两档 reject 组前向收益均值均 ≥ pass 组，且两组合计各 ≥ 30 样本、观测 ≥ 20 个交易日 → 判「LLM 否决对因子池无增值」→ 另立产品线拆分 delta；否则维持现状。纯观测，不改选样/裁决/结算。
+
+### 1.28 置信度分布宽度诊断与信号强度门口径（fix-analysis-pipeline-gaps 7.x，2026-12-16 登记）
+
+滚动窗口最近 400 条观点（`created_at DESC`）：输出 `p10/p50/p90`、`share_high`（≥0.70）与 `share_low`（<0.40）。`p90 − p10 < 0.20` → `narrow_range`；两端合计占比 < 10% → `missing_tails`；任一命中 → `confidence_usable=false`（可并存）；窗口样本 < 50 → `confidence_usable=null` + `insufficient_sample`。不可用时 Brier Score / 分桶命中率加注「置信度区分度不足，读数仅表征整体命中率」。信号出口：`confidence_usable=false` 时 Signal `strength` 取中性常量 0.5 并标 `strength_source=fixed_neutral`（否则 `strength=confidence` / `confidence`），判定读取失败 fail-open；开关 `CONFIDENCE_STRENGTH_GATE=0` 可关。基线读数（2026-12-13）：404 条观点 p10=0.50 / p50=0.56 / p90=0.62、≥0.70 仅 1 条、<0.40 为 0 条 → `narrow_range` + `missing_tails`。
+
 ## 2. 时间线（每轮一行，收口时追加）
 
 | run | HEAD@启动 | 关键变更 | report_rel | debate_q | dg | consistency | citation_pass¹ | citation_cov | blocked/真错/归一² | judge_fail |
@@ -943,6 +955,8 @@ date×code 格。快照缺数空洞（BSE 断档、退市缺行、次新股上�
 **观点存活期切点（2026-11-04，delta `update-view-min-survival`）**：`should_supersede` 由「同标的方向相反**或目标价不同**」改为「仅方向相反」。触发：生产实测方向性观点中位存活 2 天、活过 20 天者 **0%**，56 条已闭仓方向性观点全部 `superseded`，T+20 主指标至今零读数。**本条只影响今后**新观点是否结算旧观点，不回填、不重算；历史 `resolved_*` 行状态保持不变。预期：同向重复不再杀死旧观点，`expiry` 结算将首次出现；**观察期 ≥2 周**后再评估存活分布与 §1.9 读数可用性。未解决：方向翻转仍会结算（合理），故短期读数仍以 superseded 为主；`superseded` 结算目前 `excess_return=None`（job.py 显式置空），该字段的补齐是下一个独立变量。
 
 **superseded 超额补齐切点（2026-11-04，delta `update-superseded-excess`）**：`superseded` 提前结算 SHALL 计算并落库 `excess_return`（此前恒为 NULL，理由「无同期基准区间」不成立——基准 df 在批内可用），且分类口径回到 spec 的**超额**而非 raw。`expiry` 与 `superseded` 共用 `judgment.settle_at_exit` 单一实现。**存量不回填**：切点前已结算的 56 条方向性观点 `excess_return` 仍为 NULL，按「存量不重算」惯例保留；跨切点的 §1.9 均值人口因此**新旧混排**，读数时须按 `resolved_at` 切分，或等切点后的样本单独积累。`scores_reported` 由 2 变 3（补 `decision_excess`）。观察点：§1.9 主指标是否从零读数开始积累（下一批 16:35 结算后可见）。
+
+**2026-12-16 fix-analysis-pipeline-gaps 口径登记与预登记**：§1.26 市值分桶（入库冻结）/行业申万一级数据源、§1.27 池分析裁决前向记账（**G1 预登记判据**：主档 T+5/T+20 reject 前向均值均 ≥ pass、各 ≥30 样本、观测 ≥20 交易日 → 判 LLM 否决无增值 → 产品线拆分另立）、§1.28 置信度宽度诊断与信号强度门（诊断 `confidence_usable`；不可用 → 信号强度固定 0.5）。背景：11-23 不做空切换后 404 条观点 94% 中性、方向结算 0；`agents` 版本登记此前从未启用（1,014 条 `version_seq` 全 NULL），本批起登记政策段并按段读头条（头条默认当前段，跨段标注 `cross_epoch`）。诊断读数基线：p10/p90 = 0.50/0.62，两端占比 0.25% → `confidence_usable=false`。
 
 ## 2.1 round7 预登记分析计划（标注前锁定，防事后口径漂移）
 - 数据：`judge-sample-round7-blind.xlsx`（人工 human_score + confidence）× `judge-sample-round7-judge.jsonl`（judge 分，r3 运行时落库，已冻结）

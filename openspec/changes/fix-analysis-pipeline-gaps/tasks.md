@@ -5,10 +5,10 @@
 
 ## 0. 取证与人工终裁（动代码前）
 
-- [ ] 0.1 回避理由人工分桶：对 2026-11-23 以来 285 条自动池非买入终稿（203 条以 exit 表达 + 82 条 watch）的回避理由逐条人工标注 `avoidance_basis`（多标签取终稿申报的主因），结果落 `tests/validation/avoidance-basis-bucketing-202612.md`，据此定稿枚举（初值 8 类，增删须写明依据）
-- [ ] 0.2 政策切换点核对：对照部署记录核实 11-06 / 11-23 / 11-28 三个候选切换点的生效时间与性质（决策政策 / 结算规则），产出登记清单并回答 G7、G9
-- [ ] 0.3 价位校验误报复现：从 Langfuse trace 取 603390（12-08）与 605162（12-09）「文本价位 1」的完整上下文，定位量纲归类缺口，记录于 `tests/validation/price-check-fp-202612.md`
-- [ ] 0.4 口径登记：`docs/evals/metrics.md` §1 登记「市值分桶口径」「裁决前向收益与 pass−reject 差值口径」「confidence_usable 判定口径」三项
+- [x] 0.1 回避理由人工分桶：对 2026-11-23 以来 285 条自动池非买入终稿（203 条以 exit 表达 + 82 条 watch）的回避理由逐条人工标注 `avoidance_basis`（多标签取终稿申报的主因），结果落 `tests/validation/avoidance-basis-bucketing-202612.md`，据此定稿枚举（初值 8 类，增删须写明依据）
+- [x] 0.2 政策切换点核对：对照部署记录核实 11-06 / 11-23 / 11-28 三个候选切换点的生效时间与性质（决策政策 / 结算规则），产出登记清单并回答 G7、G9
+- [x] 0.3 价位校验误报复现：从 Langfuse trace 取 603390（12-08）与 605162（12-09）「文本价位 1」的完整上下文，定位量纲归类缺口，记录于 `tests/validation/price-check-fp-202612.md`
+- [x] 0.4 口径登记：`docs/evals/metrics.md` §1 登记「市值分桶口径」「裁决前向收益与 pass−reject 差值口径」「confidence_usable 判定口径」三项
 
 ## 1. P0-A 政策段登记（track-record / strategy-scorecards）
 
@@ -110,7 +110,7 @@
 - [x] 13.2 失败测试：前向收益补算与未到期置空；只读端点四格读数与样本不足置空
 - [x] 13.3 实现落账、日批补算、只读端点
 - [ ] 13.4 前端：`/screening` 面板展示 pass / reject 前向读数
-- [ ] 13.5 把 G1 判据登记到 `docs/evals/metrics.md` 时间线，首个 T+20 读数日到期复盘
+- [x] 13.5 把 G1 判据登记到 `docs/evals/metrics.md` 时间线，首个 T+20 读数日到期复盘
 
 ## 14. P3 价位校验非价格记号新变体（price-level-tooling，既有规范下的缺陷）
 

@@ -223,6 +223,9 @@ NON_PRICE_KEYWORDS: tuple[str, ...] = (
     "dea",
     "pe",
     "pb",
+    # fix-analysis-pipeline-gaps 14.x（603390 12-08 首轮实证）：盈利/估值倍数的
+    # 外文缩写（如「净债务/EBITDA -2.56」）的数值是倍数不是价位
+    "ebitda",
     "roe",
     "roa",
     # peg 为 11-12 终裁 605033 实证补充（#588）：辩论双方全程在用的「PEG≈2.07」

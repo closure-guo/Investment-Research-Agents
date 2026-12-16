@@ -42,3 +42,8 @@ def test_pp_not_exempt_when_ascii_identifier_continues():
     span = (text.index("8.5"), text.index("8.5") + 3)
     dim = classify(text, span, aliases=alias_occurrences(text), scale=8.5)
     assert dim != "non_price"
+
+
+def test_ebitda_multiple_not_price():
+    # 603390（12-08）首轮实证：「净债务/EBITDA -2.56」的 2.56 是倍数不是价位
+    assert 2.56 not in _values("净债务/EBITDA -2.56 为净现金结构。", scale=8.5)
