@@ -78,9 +78,9 @@
 
 ## 9. P2-A 增量事实申报（decision-hysteresis）
 
-- [ ] 9.1 失败测试：否定语境排除三个场景
-- [ ] 9.2 失败测试：`incremental_evidence` 记账、技术类交叉核对（矛盾 / 无指标 / 异常）、快照冻结
-- [ ] 9.3 实现否定语境排除、记账与交叉核对
+- [x] 9.1 失败测试：否定语境排除三个场景
+- [x] 9.2 失败测试：`incremental_evidence` 记账、技术类交叉核对（矛盾 / 无指标 / 异常）、快照冻结
+- [x] 9.3 实现否定语境排除、记账与交叉核对
 - [ ] 9.4 读数：上线后 10 个交易日内方向翻转的 `incremental_evidence` 分布（verified / contradicted / unverifiable），为 G4 提供依据
 
 ## 10. P2-B `position_size` 缺口并入重试（agent-node-contracts）

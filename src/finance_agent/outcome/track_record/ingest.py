@@ -143,6 +143,8 @@ def persist_prediction_from_accumulated(
                     },
                     "declared_contract": _declared_contract(decision, action),
                     "avoidance_basis_excerpt": avoidance_basis_excerpt,
+                    # fix-analysis-pipeline-gaps 9.x：滞回判定与增量申报核验随快照冻结
+                    "decision_hysteresis": accumulated.get("decision_hysteresis"),
                 },
                 "avoidance_basis": avoidance_basis,
                 # fix-analysis-pipeline-gaps 5.x：分析轨道（pool_factor / user）
