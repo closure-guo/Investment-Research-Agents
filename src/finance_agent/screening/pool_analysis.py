@@ -29,7 +29,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -305,6 +305,196 @@ def _rank_key(row: dict[str, Any]) -> tuple[int, str]:
     return int(row.get("rank") or 10**9), str(row.get("symbol") or "")
 
 
+# ── fix-analysis-pipeline-gaps 8.x：池内重分析节流 ─────────────────────────────
+POOL_THROTTLE_FALLBACK_TITLE = "事件数据暂时不可用"
+
+
+def _throttle_config() -> tuple[bool, int, int]:
+    """(开关, 在榜天数阈值, 窗口交易日数)；env 调用期读取（测试可覆盖）。"""
+    enabled = os.getenv("POOL_ANALYSIS_THROTTLE", "1") != "0"
+    try:
+        min_days = int(os.getenv("POOL_ANALYSIS_THROTTLE_MIN_DAYS", "3"))
+        window = int(os.getenv("POOL_ANALYSIS_THROTTLE_WINDOW", "3"))
+    except ValueError:
+        min_days, window = 3, 3
+    return enabled, min_days, window
+
+
+def _within_throttle_window(
+    last_date: str, batch_date: str, calendar: list[str] | None, window: int
+) -> bool:
+    """last_date 是否落在 batch_date 之前的 window 个交易日内（无历退化自然日差）。"""
+    if calendar:
+        index = {str(d): i for i, d in enumerate(calendar)}
+        if last_date in index and batch_date in index:
+            return 0 <= index[batch_date] - index[last_date] <= window
+    try:
+        delta = (date.fromisoformat(batch_date) - date.fromisoformat(last_date)).days
+    except ValueError:
+        return False
+    return 0 <= delta <= window
+
+
+def _is_fallback_event(event: Any) -> bool:
+    return isinstance(event, dict) and POOL_THROTTLE_FALLBACK_TITLE in str(event.get("title") or "")
+
+
+def _has_new_event_after(events: list[dict[str, Any]] | None, last_date: str) -> bool:
+    if not events:
+        return False
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        event_date = str(event.get("date") or "").strip()[:10]
+        if event_date and event_date > last_date:
+            return True
+    return False
+
+
+def evaluate_pool_throttle(
+    row: dict[str, Any],
+    *,
+    batch_date: str,
+    calendar: list[str] | None,
+    completed_trade_date: str | None,
+    view_status: str | None,
+    events: list[dict[str, Any]] | None,
+    today_run: dict[str, Any] | None = None,
+) -> bool:
+    """池内重分析节流纯判定（fix-analysis-pipeline-gaps 8.x）。
+
+    三要素同时满足才返回 True：① 在榜连续天数 ≥ 阈值；② 节流窗口内存在已完成
+    自动池分析（``completed_trade_date``）且其最新观点仍为 open（``view_status``）；
+    ③ 自上次分析日后无新增关键事件（事件不可得/兜底卡 fail-open 不节流）。
+    当日已有运行行 → 不节流（幂等与失败重派走既有路径）；开关关闭 → 恒 False。
+    """
+    enabled, min_days, window = _throttle_config()
+    if not enabled or today_run is not None:
+        return False
+    try:
+        consecutive = int(row.get("consecutive_days") or 0)
+    except (TypeError, ValueError):
+        consecutive = 0
+    if consecutive < min_days:
+        return False
+    if not completed_trade_date or not _within_throttle_window(
+        completed_trade_date, batch_date, calendar, window
+    ):
+        return False
+    if view_status != "open":
+        return False
+    if events is None:
+        return False
+    if any(_is_fallback_event(event) for event in events):
+        return False
+    return not _has_new_event_after(events, completed_trade_date)
+
+
+def _latest_completed_analysis(
+    symbol: str, day: str, *, db_path: str | Path | None
+) -> dict[str, Any] | None:
+    """该标的 ≤ day 最近一次已完成的自动池分析（任意池）；无 → None。"""
+    init_pool_analysis_runs(db_path)
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT trade_date, session_id, pool FROM pool_analysis_runs"
+            " WHERE symbol = ? AND status = 'completed' AND trade_date <= ?"
+            " ORDER BY trade_date DESC LIMIT 1",
+            (symbol, day),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def _latest_view_status(session_id: str) -> str | None:
+    """该会话最新一条观点的状态（战绩库）；取数不可得/无行 → None。"""
+    if not session_id:
+        return None
+    try:
+        from finance_agent.outcome.track_record.model import _connect as _sessions_connect
+        from finance_agent.outcome.track_record.model import _default_db_path
+
+        conn = _sessions_connect(_default_db_path())
+        try:
+            row = conn.execute(
+                "SELECT status FROM predictions WHERE session_id=?"
+                " ORDER BY created_at DESC LIMIT 1",
+                (str(session_id),),
+            ).fetchone()
+        finally:
+            conn.close()
+        return str(row["status"]) if row else None
+    except Exception:  # noqa: BLE001 - 战绩库不可得：无法确认观点仍 open → 不节流
+        logger.warning("节流判定读战绩库失败（按不节流处理）", exc_info=True)
+        return None
+
+
+def _apply_reanalysis_throttle(
+    day: str,
+    pool_rows: list[dict[str, Any]],
+    calendar: list[str] | None,
+    db_path: str | Path | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, list[dict]]]:
+    """节流预筛：返回 (可分析池行, 被节流记录, 预取事件表)。
+
+    只为可能节流的符号取事件（与派发前时效性校验同一取数路径）；预取事件表
+    回传给 screening_freshness_removals 复用（MUST NOT 重复取数）。
+    """
+    enabled, min_days, window = _throttle_config()
+    if not enabled:
+        return pool_rows, [], {}
+    candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for row in sorted(pool_rows, key=_rank_key):
+        symbol = str(row.get("symbol") or "").strip()
+        if not symbol:
+            continue
+        if get_pool_analysis_run(day, symbol, db_path=db_path) is not None:
+            continue  # 当日已有运行行（含失败待重派）→ 走既有幂等/重派路径
+        try:
+            consecutive = int(row.get("consecutive_days") or 0)
+        except (TypeError, ValueError):
+            consecutive = 0
+        if consecutive < min_days:
+            continue
+        last = _latest_completed_analysis(symbol, day, db_path=db_path)
+        if last is None:
+            continue
+        if not _within_throttle_window(str(last["trade_date"]), day, calendar, window):
+            continue
+        if _latest_view_status(str(last.get("session_id") or "")) != "open":
+            continue
+        candidates.append((row, last))
+    if not candidates:
+        return pool_rows, [], {}
+    from finance_agent.screening.freshness import fetch_events_for_symbols
+
+    events_by_symbol = fetch_events_for_symbols([row for row, _ in candidates])
+    throttled: list[dict[str, Any]] = []
+    throttled_symbols: set[str] = set()
+    for row, last in candidates:
+        symbol = str(row.get("symbol") or "").strip()
+        if evaluate_pool_throttle(
+            row,
+            batch_date=day,
+            calendar=calendar,
+            completed_trade_date=str(last["trade_date"]),
+            view_status="open",
+            events=events_by_symbol.get(symbol),
+        ):
+            throttled_symbols.add(symbol)
+            throttled.append(
+                {
+                    "symbol": symbol,
+                    "last_analysis_date": str(last["trade_date"]),
+                    "consecutive_days": row.get("consecutive_days"),
+                }
+            )
+    eligible = [r for r in pool_rows if str(r.get("symbol") or "").strip() not in throttled_symbols]
+    return eligible, throttled, events_by_symbol
+
+
 def _select_main(pool_rows: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
     """主档选样（legacy，先截断后查 existing）：rank 升序取前 cap 名整体入选。
 
@@ -419,7 +609,8 @@ def prepare_pool_analysis_batch(
     result["batch_date"] = batch_date
     result["pool_size"] = len(pool_rows)
 
-    if not _accept_batch_date(batch_date, day, read_snapshot_calendar()):
+    calendar = read_snapshot_calendar()
+    if not _accept_batch_date(batch_date, day, calendar):
         result["status"] = "skipped_stale_pool"
         return result
     if batch_date != day:
@@ -439,14 +630,27 @@ def prepare_pool_analysis_batch(
     #   主档行为与 add-microcap-lane-analysis 之前逐字节一致（主档回归红线）。
     # - 小票：窗口跳过 + 顺延补位，补位以本池自有行数封顶（重跑不双烧）；
     #   补位不足时 selected 如实披露实际数。
+    # fix-analysis-pipeline-gaps 8.x：选样前先做池内重分析节流预筛（两档共用）——
+    # 被节流标的视同本批不可分析、由下一名补位；开关关闭时 selection_rows 原样返回。
+    throttle_enabled, _, _ = _throttle_config()
+    selection_rows, throttled_records, throttle_events = _apply_reanalysis_throttle(
+        day, pool_rows, calendar, db_path
+    )
+    if throttle_enabled:
+        result["throttled"] = throttled_records
     if pool == POOL_MICROCAP:
-        selected, skipped_existing = _select_microcap(day, pool_rows, cap, pool, db_path)
+        selected, skipped_existing = _select_microcap(day, selection_rows, cap, pool, db_path)
         result["skipped_existing"] += skipped_existing
     else:
-        selected = _select_main(pool_rows, cap)
+        selected = _select_main(selection_rows, cap)
     result["selected"] = len(selected)
 
-    removed = screening_freshness_removals(selected, batch_date)
+    if throttle_events:
+        removed = screening_freshness_removals(
+            selected, batch_date, events_by_symbol=throttle_events
+        )
+    else:
+        removed = screening_freshness_removals(selected, batch_date)
     result["removed"] = removed
     removed_symbols = {str(item.get("symbol") or "") for item in removed}
 

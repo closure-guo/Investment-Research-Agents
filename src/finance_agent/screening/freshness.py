@@ -28,10 +28,39 @@ from finance_agent.screening.store import record_screening_removals
 logger = logging.getLogger("finance_agent.screening.freshness")
 
 
+def fetch_events_for_symbols(pool_rows: list[dict[str, Any]]) -> dict[str, list[dict]]:
+    """符号 → ``fetch_key_events`` 结果（与时效性校验同一取数路径；带股票名，缺名空串降级）。
+
+    fix-analysis-pipeline-gaps 8.x：节流判定与时效性校验共用这一取数入口，
+    调用方可把预取结果经 ``screening_freshness_removals(events_by_symbol=...)`` 复用，
+    MUST NOT 为同一符号重复取数。
+    """
+    symbols = [str(row.get("symbol") or "").strip() for row in pool_rows]
+    symbols = [symbol for symbol in symbols if symbol]
+    names_by_symbol: dict[str, str] = {}
+    try:
+        snapshot_date = latest_snapshot_date()
+        if snapshot_date is not None:
+            for row in read_universe(snapshot_date):
+                code = str(row.get("code") or "").strip()
+                if code:
+                    names_by_symbol[code] = str(row.get("name") or "").strip()
+    except Exception:  # noqa: BLE001 -- 快照名不可得：退化为纯代码查询，不阻断
+        logger.warning("事件取数读快照股票名失败（退化为纯代码查询）", exc_info=True)
+    return {symbol: fetch_key_events(symbol, names_by_symbol.get(symbol, "")) for symbol in symbols}
+
+
 def screening_freshness_removals(
-    pool_rows: list[dict[str, Any]], batch_date: str | None
+    pool_rows: list[dict[str, Any]],
+    batch_date: str | None,
+    *,
+    events_by_symbol: dict[str, list[dict]] | None = None,
 ) -> list[dict[str, Any]]:
-    """深度分析前的信号时效性校验；返回被移除标的的 findings。"""
+    """深度分析前的信号时效性校验；返回被移除标的的 findings。
+
+    ``events_by_symbol``：调用方已预取的事件表（8.x 节流预筛的同一取数路径），
+    命中符号直接复用、不重复取数；未命中的符号照旧现场取数。
+    """
     snapshot_date = latest_snapshot_date()
     if snapshot_date is None:
         logger.warning("选股时效性校验跳过：快照库无数据（无最新可得状态可核对）")
@@ -54,11 +83,17 @@ def screening_freshness_removals(
     names_by_symbol = {
         str(row.get("code") or "").strip(): str(row.get("name") or "").strip() for row in rows
     }
+    prefetched = events_by_symbol or {}
     findings = check_signal_freshness(
         symbols,
         snapshot_rows={str(row.get("code") or "").strip(): row for row in rows},
         events_by_symbol={
-            symbol: fetch_key_events(symbol, names_by_symbol.get(symbol, "")) for symbol in symbols
+            symbol: (
+                prefetched[symbol]
+                if symbol in prefetched
+                else fetch_key_events(symbol, names_by_symbol.get(symbol, ""))
+            )
+            for symbol in symbols
         },
         as_of=snapshot_date,
         calendar=calendar,
