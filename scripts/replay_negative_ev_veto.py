@@ -51,12 +51,14 @@ CASES = [
     {"code": "600026", "name": "中远海能", "session": "791bb314-4d4", "expect": "keep_direction"},
 ]
 
-NEW_PROMPT = (REPO / "src" / "finance_agent" / "prompts" / "risk_judge.md").read_text(encoding="utf-8")
+NEW_PROMPT = (REPO / "src" / "finance_agent" / "prompts" / "risk_judge.md").read_text(
+    encoding="utf-8"
+)
 
 
 def _get(url: str) -> dict:
     req = urllib.request.Request(url, headers={"Authorization": "Basic " + AUTH})  # noqa: S310
-    with urllib.request.urlopen(req, timeout=60) as response:
+    with urllib.request.urlopen(req, timeout=60) as response:  # noqa: S310
         return json.loads(response.read())
 
 
@@ -66,8 +68,12 @@ def fetch_risk_judge_messages(session_id: str) -> tuple[list[dict], dict] | None
     if not traces:
         return None
     trace_id = traces[0]["id"]
-    observations = _get(f"{HOST}/api/public/observations?traceId={trace_id}&limit=100").get("data", [])
-    generations = [o for o in observations if o.get("name") == "risk_judge" and o.get("type") == "GENERATION"]
+    observations = _get(f"{HOST}/api/public/observations?traceId={trace_id}&limit=100").get(
+        "data", []
+    )
+    generations = [
+        o for o in observations if o.get("name") == "risk_judge" and o.get("type") == "GENERATION"
+    ]
     if not generations:
         return None
     last = sorted(generations, key=lambda o: o.get("startTime") or "")[-1]
@@ -82,9 +88,7 @@ def replay_once(messages: list[dict]) -> dict:
     from finance_agent.models import TradeDecision
     from finance_agent.nodes._llm_utils import call_llm_for_json
 
-    user_content = next(
-        (m["content"] for m in messages if m.get("role") == "user"), ""
-    )
+    user_content = next((m["content"] for m in messages if m.get("role") == "user"), "")
     data = call_llm_for_json(
         user_content,
         system=NEW_PROMPT,
@@ -159,16 +163,17 @@ def main() -> int:
             if action == "watch":
                 verdict = "PASS" if inaction.strip() else "PASS_NO_NUMBER"
             elif action == "buy":
-                verdict = "WARN_MAINTAINED_WITH_FIX" if ("修正" in reasoning or "期望" in reasoning) else "FAIL"
+                verdict = (
+                    "WARN_MAINTAINED_WITH_FIX"
+                    if ("修正" in reasoning or "期望" in reasoning)
+                    else "FAIL"
+                )
             else:
                 verdict = "FAIL"
         else:  # keep_direction
             verdict = "PASS" if old_direction(new_decision) == old_dir else "FAIL_FLIPPED"
 
-        print(
-            f"    new={action} old={old_dir} verdict={verdict} "
-            f"inaction={inaction[:60]!r}"
-        )
+        print(f"    new={action} old={old_dir} verdict={verdict} inaction={inaction[:60]!r}")
         results.append(
             {
                 **case,

@@ -396,9 +396,7 @@ def test_api_calibration(monkeypatch, tmp_path):
 
 def test_api_segments(monkeypatch, tmp_path):
     db = _use_db(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        "finance_agent.api._load_segment_industry_map", lambda: {"600519": "白酒"}
-    )
+    monkeypatch.setattr("finance_agent.api._load_segment_industry_map", lambda: {"600519": "白酒"})
     _insert(db)
     data = TestClient(app).get("/api/v1/track-record/segments").json()
     dims = {d["dimension"]: d for d in data["dimensions"]}

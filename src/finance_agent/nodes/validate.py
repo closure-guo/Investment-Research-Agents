@@ -251,9 +251,7 @@ def _position_size_missing(plan: dict) -> bool:
     value = plan.get("position_size")
     if value is None:
         return True
-    if isinstance(value, str) and not value.strip():
-        return True
-    return False
+    return bool(isinstance(value, str) and not value.strip())
 
 
 def validate_trade_prices(state: dict) -> dict:

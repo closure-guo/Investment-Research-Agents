@@ -173,3 +173,36 @@ def test_endpoint_pool_verdict_forward(monkeypatch):
     assert data["pass_minus_reject"] is None and data["insufficient_sample"] is True
     resp = TestClient(app).get("/api/screening/pool-verdict-forward", params={"horizon": 3})
     assert resp.status_code == 422
+
+
+def test_l2_forward_job_backfills_verdict_forward(tmp_path, monkeypatch):
+    """13.3 日批补算接入：既有 L2 前向记账日批同时为裁决前向补算收益（含无新分布时）。"""
+    from finance_agent.screening.forward_job import run_l2_forward_scorecard
+
+    db = tmp_path / "screening.db"
+    snap = tmp_path / "snapshot.db"
+    verdict_forward.record_verdict_forward(
+        "2026-11-01",
+        "600519",
+        pool="main",
+        rank=1,
+        consecutive_days=3,
+        action="buy",
+        session_id="s1",
+        db_path=db,
+    )
+    axis = ["2026-11-01", "2026-11-02"]
+    monkeypatch.setattr(verdict_forward, "read_trade_date_axis", lambda *a, **k: axis)
+    monkeypatch.setattr(
+        verdict_forward,
+        "read_close_qfq_map",
+        lambda *a, **k: {"2026-11-01": {"600519": 10.0}, "2026-11-02": {"600519": 10.5}},
+    )
+    out = run_l2_forward_scorecard(db_path=db, snapshot_db_path=snap, as_of="2026-11-02")
+    assert out["verdict_rows_updated"] == 1
+    conn = sqlite3.connect(db)
+    row = conn.execute(
+        "SELECT fwd_t1, fwd_t5, fwd_t20 FROM pool_verdict_forward WHERE symbol='600519'"
+    ).fetchone()
+    conn.close()
+    assert row == (0.05, None, None)
