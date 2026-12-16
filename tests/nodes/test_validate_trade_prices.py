@@ -30,7 +30,7 @@ def _state(plan, levels=None, close=100.0, attempts=0):
     }
 
 
-def _plan(action="buy", entry=100.0, stop=95.0, target=108.0):
+def _plan(action="buy", entry=100.0, stop=95.0, target=108.0, position_size="medium"):
     return TradeDecision(
         action=action,
         confidence=0.8,
@@ -38,6 +38,7 @@ def _plan(action="buy", entry=100.0, stop=95.0, target=108.0):
         entry_price=entry,
         stop_loss=stop,
         target_price=target,
+        position_size=position_size,
     )
 
 
@@ -91,6 +92,7 @@ class TestValidateTradePrices:
             entry_price=100.0,
             stop_loss=106.0,
             target_price=92.0,
+            position_size="medium",
         )
         out2 = validate_trade_prices(_state(plan_short))
         assert out2["price_check"]["result"] == "pass"

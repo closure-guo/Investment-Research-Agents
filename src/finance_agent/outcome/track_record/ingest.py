@@ -145,6 +145,8 @@ def persist_prediction_from_accumulated(
                     "avoidance_basis_excerpt": avoidance_basis_excerpt,
                     # fix-analysis-pipeline-gaps 9.x：滞回判定与增量申报核验随快照冻结
                     "decision_hysteresis": accumulated.get("decision_hysteresis"),
+                    # fix-analysis-pipeline-gaps 11.x：FM 审批结论确定性记账随快照冻结
+                    "fund_manager_review": accumulated.get("fund_manager_review"),
                 },
                 "avoidance_basis": avoidance_basis,
                 # fix-analysis-pipeline-gaps 5.x：分析轨道（pool_factor / user）

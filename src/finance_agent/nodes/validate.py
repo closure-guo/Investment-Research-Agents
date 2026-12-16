@@ -242,6 +242,20 @@ def _inaction_rationale_check(plan: object, state: dict) -> dict:
     }
 
 
+def _position_size_missing(plan: dict) -> bool:
+    """执行动作（buy / sell+short）缺 position_size（None/空白）；其余动作不适用。"""
+    action = str(plan.get("action") or "")
+    sell_type = str(plan.get("sell_type") or "")
+    if not (action == "buy" or (action == "sell" and sell_type == "short")):
+        return False
+    value = plan.get("position_size")
+    if value is None:
+        return True
+    if isinstance(value, str) and not value.strip():
+        return True
+    return False
+
+
 def validate_trade_prices(state: dict) -> dict:
     """校验 trader 方案：价位 sanity（原语义）+ 非执行动作理由完整性。
 
@@ -283,26 +297,42 @@ def _validate_price_levels(state: dict) -> dict:
     # 参考带修正路径），报告端按「未提供」渲染，不虚构数值。
     labels = (("entry_price", entry), ("stop_loss", stop), ("target_price", target))
     missing = [label for label, v in labels if _is_missing_price(v)]
-    if missing:
+    # fix-analysis-pipeline-gaps 10.x：position_size 缺口并入既有同一次打回重试
+    # （适用集合与 FM 三件套硬闸一致：buy / sell+short）；重试后仍缺 → 放行+标注。
+    position_gap = _position_size_missing(plan)
+    if missing or position_gap:
         attempts = int(state.get("price_check_attempts") or 0)
         if attempts < 1:
-            reason = f"buy/sell 决策必须申报数值价位，缺失/无效：{'、'.join(missing)}"
+            parts: list[str] = []
+            if missing:
+                parts.append(f"缺失/无效价位：{'、'.join(missing)}")
+            if position_gap:
+                parts.append("缺少 position_size（仓位）")
+            reason = "buy/sell 决策执行参数缺口：" + "；".join(parts)
             return {
                 "price_check": {"result": "fail", "reason": reason},
                 "price_check_feedback": (
-                    f"价位 sanity 校验未通过：{reason}。"
+                    f"价位/执行参数 sanity 校验未通过：{reason}。"
                     "请按最新收盘与风险逻辑申报全部三价数值"
-                    "（entry_price/stop_loss/target_price），watch/hold 才可豁免。"
+                    "（entry_price/stop_loss/target_price）与 position_size，"
+                    "watch/hold 才可豁免，补全后重出完整决策 JSON。"
                 ),
                 "price_check_attempts": attempts + 1,
             }
-        return {
-            "price_check": {
-                "result": "pass",
-                "note": "已打回仍未申报价位（buy/sell 必填），放行——报告按「未提供」渲染，不虚构数值",
-            },
+        notes: list[str] = []
+        if missing:
+            notes.append(
+                "已打回仍未申报价位（buy/sell 必填），放行——报告按「未提供」渲染，不虚构数值"
+            )
+        if position_gap:
+            notes.append("已打回仍未申报 position_size（仓位），放行并标注 plan_param_gap")
+        update: dict = {
+            "price_check": {"result": "pass", "note": "；".join(notes)},
             "price_check_attempts": attempts,
         }
+        if position_gap:
+            update["plan_param_gap"] = ["position_size"]
+        return update
 
     # missing 检查后 entry 必然齐备（mypy 无法从列表推导窄化，显式 cast）
     entry = cast(float, entry)

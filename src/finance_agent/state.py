@@ -144,6 +144,8 @@ class AnalysisState(TypedDict, total=False):
     price_check: dict  # {result: pass|fail|corrected, reason?, note?}
     price_check_feedback: str  # fail 时打回 trader 的重出反馈
     price_check_attempts: int  # 已校验次数（<1 fail 打回；>=1 二次失败走参考带修正）
+    # fix-analysis-pipeline-gaps 10.x：plan 层执行参数缺口标注（重试后仍缺的项）
+    plan_param_gap: list[str]
     # 非执行动作理由回路（require-watch-hold-rationale）：watch/hold 结构化理由缺失
     # 同款一次打回（独立计数，不与价位回路互相消耗）
     inaction_rationale_check: dict  # {result: pass|fail, reason?, note?}
@@ -178,6 +180,8 @@ class AnalysisState(TypedDict, total=False):
     # Layer V: Fund Manager
     fund_manager_decision: Literal["approve", "reject", "return"]
     fund_manager_decision_reasoning: str  # FM 退回/批准理由（回路契约：未声明则被图合并丢弃）
+    # fix-analysis-pipeline-gaps 11.x：FM 审批结论确定性记账（纯观测，橡皮图章诊断）
+    fund_manager_review: dict
     fund_manager_action: str | None  # FM 操作定性（approve 必有；reject/return 为 None）
     fund_manager_confidence: float | None  # FM 对操作定性的把握（approve 必有）
     return_count: int  # 退回次数（上限 1）

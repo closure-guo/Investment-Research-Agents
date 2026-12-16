@@ -499,6 +499,18 @@ async def get_latest_daily_brief() -> Any:
     return row
 
 
+@router.get("/fm-review")
+async def get_fm_review(days: int = 14) -> Any:
+    """FM 审批结论分布（fix-analysis-pipeline-gaps 11.x）：纯观测只读。
+
+    窗口内 approve/reject/return 计数 + 两项橡皮图章占比；样本 < 门槛 → 占比
+    null + ``insufficient_sample``。不改变任何路由/审批行为。
+    """
+    from finance_agent.outcome.ops.fm_review import compute_fm_review_mix
+
+    return await asyncio.to_thread(compute_fm_review_mix, days=days)
+
+
 @router.get("/research/analyst-scorecard")
 async def get_analyst_scorecard(
     snapshot_date: str | None = None,

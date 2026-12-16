@@ -53,6 +53,31 @@ def final_integrity_notes(state: dict) -> list[tuple[str, str]]:
     return notes
 
 
+# fix-analysis-pipeline-gaps 11.x：FM 审批结论确定性记账（纯观测，不改变路由）
+# 不完整标记与报告侧 report._FM_INCOMPLETE_MARKERS 同口径（「仍未申报」/「缺失」）
+_FM_INCOMPLETE_MARKERS: tuple[str, ...] = ("仍未申报", "缺失")
+
+
+def _build_fund_manager_review(state: dict, decision: str, price_correction: object) -> dict:
+    """FM 审批结论的确定性事实（橡皮图章诊断用；MUST NOT 改变路由或自动退回）。"""
+    return_count_before = int(state.get("return_count", 0) or 0)
+    incomplete_notes = [
+        f"{label}——{note}"
+        for label, note in final_integrity_notes(state)
+        if any(marker in note for marker in _FM_INCOMPLETE_MARKERS)
+    ]
+    return {
+        "decision": decision,
+        "return_count_before": return_count_before,
+        "incomplete_notes": incomplete_notes,
+        "approve_over_incomplete": decision == "approve" and bool(incomplete_notes),
+        "approve_with_unused_return": (
+            decision == "approve" and return_count_before == 0 and bool(incomplete_notes)
+        ),
+        "price_correction": price_correction is not None,
+    }
+
+
 class _PriceTrioGateViolation(BaseModel):
     """FM approve 硬闸违约上报载体（add-fm-price-trio-hard-gate）。
 
@@ -161,6 +186,8 @@ def fund_manager(state: dict) -> dict:
         "fund_manager_decision_reasoning": parsed.reasoning,
         "fund_manager_action": parsed.action,
         "fund_manager_confidence": parsed.confidence,
+        # fix-analysis-pipeline-gaps 11.x：审批结论确定性记账（纯观测）
+        "fund_manager_review": _build_fund_manager_review(state, decision, parsed.price_correction),
     }
     # 记账口径更正回写（add-price-polarity-contract，#606）：approve 时 FM 可申报
     # price_correction——终稿 declared_prices 按文字口径重写并标注修正来源，

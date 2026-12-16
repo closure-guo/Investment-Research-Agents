@@ -85,15 +85,15 @@
 
 ## 10. P2-B `position_size` 缺口并入重试（agent-node-contracts）
 
-- [ ] 10.1 失败测试：仓位缺失并入既有一次重试、与三价同缺只重试一次、重试仍缺失放行并标注 `plan_param_gap`、非执行动作不触发
-- [ ] 10.2 实现（`nodes/validate.py`，共享 `price_check_attempts`）
+- [x] 10.1 失败测试：仓位缺失并入既有一次重试、与三价同缺只重试一次、重试仍缺失放行并标注 `plan_param_gap`、非执行动作不触发
+- [x] 10.2 实现（`nodes/validate.py`，共享 `price_check_attempts`）
 - [ ] 10.3 读数：上线后 10 个交易日 buy/sell 终稿的 `position_size` 缺失率与重试触发率
 
 ## 11. P2-C FM 审批结论记账（agent-node-contracts）
 
-- [ ] 11.1 失败测试：`fund_manager_review` 四个场景，路由不变
-- [ ] 11.2 实现记账
-- [ ] 11.3 失败测试 + 实现：日聚合与运维只读端点
+- [x] 11.1 失败测试：`fund_manager_review` 四个场景，路由不变
+- [x] 11.2 实现记账
+- [x] 11.3 失败测试 + 实现：日聚合与运维只读端点
 - [ ] 11.4 前端：daily-ops 面板展示 FM 决策分布
 - [ ] 11.5 人工抽验：抽 30 条 `approve_with_unused_return`，逐条终裁 FM reasoning 是否实质回应缺口，为 G2 提供依据
 
