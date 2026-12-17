@@ -33,10 +33,29 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from finance_agent.screening.dispatch import (
+    POOL_MAIN,
+    POOL_MICROCAP,
+    DispatchCandidate,
+    PoolDispatchLedger,
+    dispatch_candidate,
+    get_pool_analysis_run,
+    init_pool_analysis_runs,
+    list_pool_analysis_runs,
+    open_screening_db,
+)
+from finance_agent.screening.dispatch import (
+    get_pool_by_session as get_pool_by_session,
+)
+from finance_agent.screening.dispatch import (
+    reconcile_pool_analysis_runs as _reconcile_pool_analysis_runs,
+)
+from finance_agent.screening.dispatch import (
+    record_pool_analysis_run as record_pool_analysis_run,
+)
 from finance_agent.screening.freshness import screening_freshness_removals
 from finance_agent.screening.pipeline import latest_successful_pool, read_snapshot_calendar
 from finance_agent.session_store import get_session
-from finance_agent.sessions import lifecycle
 
 logger = logging.getLogger("finance_agent.screening.pool_analysis")
 
@@ -44,141 +63,6 @@ AUTO_POOL_DISPLAY_SUFFIX = "自动选股分析"
 AUTO_POOL_MICROCAP_DISPLAY_SUFFIX = "小票池自动分析"
 DEFAULT_MAX_SYMBOLS = 10
 MAX_SYMBOLS_CAP = 100
-
-# 池归属常量（add-microcap-lane-analysis）：运行行标注来源档位；列不进主键，
-# (trade_date, symbol) 全局幂等键保持不变——跨池去重靠它实现。
-POOL_MAIN = "main"
-POOL_MICROCAP = "microcap"
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS pool_analysis_runs (
-  trade_date TEXT NOT NULL,
-  symbol TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  status TEXT NOT NULL,
-  error TEXT,
-  pool TEXT NOT NULL DEFAULT 'main',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (trade_date, symbol)
-)
-"""
-
-# 运行表增量列（ALTER 补齐；模式照抄 screening/store.py 的 _ensure_batch_columns）。
-_RUNS_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
-    ("pool", "ALTER TABLE pool_analysis_runs ADD COLUMN pool TEXT NOT NULL DEFAULT 'main'"),
-)
-
-
-def _default_db_path() -> Path:
-    """screening 库路径（调用期读 env，测试经 SCREENING_DB_PATH 覆盖）。"""
-    return Path(os.getenv("SCREENING_DB_PATH", "data/screening.db"))
-
-
-def _connect(db_path: str | Path | None = None) -> sqlite3.Connection:
-    path = Path(db_path) if db_path else _default_db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False, timeout=15.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=15000")
-    return conn
-
-
-def init_pool_analysis_runs(db_path: str | Path | None = None) -> None:
-    with _connect(db_path) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")  # 连接纪律：journal 只在 init 设置（#515）
-        conn.execute(_SCHEMA)
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(pool_analysis_runs)")}
-        for name, ddl in _RUNS_COLUMN_MIGRATIONS:
-            if name not in columns:
-                conn.execute(ddl)
-        conn.commit()
-
-
-def _now() -> str:
-    return datetime.now().isoformat()
-
-
-def record_pool_analysis_run(
-    trade_date: str,
-    symbol: str,
-    session_id: str,
-    status: str = "queued",
-    error: str | None = None,
-    *,
-    pool: str = POOL_MAIN,
-    db_path: str | Path | None = None,
-) -> None:
-    """写入/更新一条自动分析运行行（同 (trade_date, symbol) 幂等 upsert）。
-
-    ON CONFLICT 更新不含 ``pool``——首次写入后归属不变，防重派改池。
-    """
-    init_pool_analysis_runs(db_path)
-    now = _now()
-    with _connect(db_path) as conn:
-        conn.execute(
-            """
-            INSERT INTO pool_analysis_runs
-                (trade_date, symbol, session_id, status, error, pool, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(trade_date, symbol) DO UPDATE SET
-                session_id = excluded.session_id,
-                status = excluded.status,
-                error = excluded.error,
-                updated_at = excluded.updated_at
-            """,
-            (trade_date, symbol, session_id, status, error, pool, now, now),
-        )
-        conn.commit()
-
-
-def get_pool_analysis_run(
-    trade_date: str, symbol: str, *, db_path: str | Path | None = None
-) -> dict[str, Any] | None:
-    init_pool_analysis_runs(db_path)
-    with _connect(db_path) as conn:
-        row = conn.execute(
-            "SELECT trade_date, symbol, session_id, status, error, pool, created_at, updated_at "
-            "FROM pool_analysis_runs WHERE trade_date = ? AND symbol = ?",
-            (trade_date, symbol),
-        ).fetchone()
-    return dict(row) if row else None
-
-
-def get_pool_by_session(session_id: str, *, db_path: str | Path | None = None) -> str | None:
-    """按会话 id 反查运行行池归属（add-microcap-lane-analysis T2）。
-
-    命中返回 POOL_MAIN / POOL_MICROCAP；无行返回 None（调用方回退 main）。
-    """
-    init_pool_analysis_runs(db_path)
-    with _connect(db_path) as conn:
-        row = conn.execute(
-            "SELECT pool FROM pool_analysis_runs WHERE session_id = ? "
-            "ORDER BY updated_at DESC LIMIT 1",
-            (str(session_id or "").strip(),),
-        ).fetchone()
-    return str(row["pool"]) if row else None
-
-
-def list_pool_analysis_runs(
-    trade_date: str,
-    *,
-    pool: str | None = None,
-    db_path: str | Path | None = None,
-) -> list[dict[str, Any]]:
-    init_pool_analysis_runs(db_path)
-    sql = (
-        "SELECT trade_date, symbol, session_id, status, error, pool, created_at, updated_at "
-        "FROM pool_analysis_runs WHERE trade_date = ?"
-    )
-    params: list[str] = [trade_date]
-    if pool is not None:
-        sql += " AND pool = ?"
-        params.append(pool)
-    sql += " ORDER BY symbol"
-    with _connect(db_path) as conn:
-        rows = conn.execute(sql, tuple(params)).fetchall()
-    return [dict(row) for row in rows]
 
 
 def _resolve_max_symbols(max_symbols: int | None) -> int:
@@ -195,113 +79,11 @@ def _resolve_max_symbols(max_symbols: int | None) -> int:
     return max(1, min(MAX_SYMBOLS_CAP, int(max_symbols)))
 
 
-# 会话终态 → 运行行状态的映射（对账用；在跑态不在映射内、保持原行状态）
-_SESSION_TERMINAL_STATUS: dict[str, str] = {
-    "completed": "completed",
-    "failed": "failed",
-    "interrupted": "failed",
-}
-
-
 def reconcile_pool_analysis_runs(
     trade_date: str | None = None, *, db_path: str | Path | None = None
 ) -> int:
-    """把已终结会话的终态回写到 ``pool_analysis_runs`` 行，返回回写行数。
-
-    ``trade_date=None`` 扫全表（历史僵尸行一并治愈）；否则只扫该分析日。
-    只碰 ``queued`` / ``dispatch_failed`` 且带 ``session_id`` 的行：会话 ``completed``
-    → 行 ``completed``；``failed``/``interrupted`` → 行 ``failed``（error 取会话的
-    ``failure_reason``）。在跑态（running/clarifying）保持原样。幂等：终态行不再进
-    本函数的候选集。读会话失败只记日志（对账是自愈动作，不得阻断编排）。
-    """
-    healed = 0
-    try:
-        if trade_date is None:
-            init_pool_analysis_runs(db_path)
-            with _connect(db_path) as conn:
-                rows = [
-                    dict(r)
-                    for r in conn.execute(
-                        "SELECT trade_date, symbol, session_id, status, pool"
-                        " FROM pool_analysis_runs"
-                    ).fetchall()
-                ]
-        else:
-            rows = list_pool_analysis_runs(trade_date, db_path=db_path)
-        for row in rows:
-            if row["status"] not in ("queued", "dispatch_failed"):
-                continue
-            session_id = str(row["session_id"] or "")
-            if not session_id:
-                continue
-            session = get_session(session_id)
-            if session is None:
-                continue
-            mapped = _SESSION_TERMINAL_STATUS.get(str(session.get("status") or ""))
-            if mapped is None:
-                continue
-            error = str(session.get("failure_reason") or "") or None if mapped == "failed" else None
-            run_day = str(row["trade_date"])
-            record_pool_analysis_run(
-                run_day, row["symbol"], session_id, mapped, error, db_path=db_path
-            )
-            if mapped == "completed":
-                try:
-                    _record_completed_verdict(
-                        run_day,
-                        str(row["symbol"]),
-                        session_id,
-                        session=session,
-                        pool=str(row.get("pool") or "main"),
-                        db_path=db_path,
-                    )
-                except Exception:  # noqa: BLE001 - 前向记账失败不阻断对账
-                    logger.warning("池分析裁决前向记账失败（忽略）", exc_info=True)
-            healed += 1
-    except Exception:  # noqa: BLE001 - 对账失败不阻断编排
-        logger.exception("池分析运行行对账失败（忽略）")
-        return healed
-    if healed:
-        logger.warning("池分析运行行对账回写 %d 条（%s）", healed, trade_date)
-    return healed
-
-
-# ── fix-analysis-pipeline-gaps 13.x：池分析裁决前向记账（纯观测）──────────────
-def _record_completed_verdict(
-    run_day: str,
-    symbol: str,
-    session_id: str,
-    *,
-    session: dict[str, Any],
-    pool: str,
-    db_path: str | Path | None,
-) -> None:
-    """已完成池分析会话 → 前向记账行（终稿 buy → pass；其余 → reject）。"""
-    import json
-
-    raw = session.get("final_trade_decision")
-    decision = (json.loads(raw) if raw.strip() else None) if isinstance(raw, str) else raw
-    if not isinstance(decision, dict) or not decision.get("action"):
-        return
-    from finance_agent.screening.store import list_selection_pool
-    from finance_agent.screening.verdict_forward import record_verdict_forward
-
-    meta: dict[str, Any] = {}
-    try:
-        pool_rows = list_selection_pool(run_day, db_path=db_path, pool=pool)
-        meta = next((r for r in pool_rows if str(r.get("symbol")) == str(symbol)), {})
-    except Exception:  # noqa: BLE001 - 池行不可得：rank/在榜天数留空不阻断
-        meta = {}
-    record_verdict_forward(
-        run_day,
-        symbol,
-        pool=pool,
-        rank=meta.get("rank"),
-        consecutive_days=meta.get("consecutive_days"),
-        action=str(decision["action"]),
-        session_id=session_id,
-        db_path=db_path,
-    )
+    """兼容 facade：实现归 dispatch；注入本模块 ``get_session`` 保留既有 monkeypatch 面。"""
+    return _reconcile_pool_analysis_runs(trade_date, db_path=db_path, get_session_fn=get_session)
 
 
 def _accept_batch_date(batch_date: str, day: str, calendar: list[str] | None) -> bool:
@@ -411,7 +193,7 @@ def _latest_completed_analysis(
 ) -> dict[str, Any] | None:
     """该标的 ≤ day 最近一次已完成的自动池分析（任意池）；无 → None。"""
     init_pool_analysis_runs(db_path)
-    conn = _connect(db_path)
+    conn = open_screening_db(db_path)
     try:
         row = conn.execute(
             "SELECT trade_date, session_id, pool FROM pool_analysis_runs"
@@ -677,84 +459,29 @@ def prepare_pool_analysis_batch(
     )
     source = "auto_pool" if pool == POOL_MAIN else "auto_pool_microcap"
 
+    ledger = PoolDispatchLedger(day, pool, db_path=db_path)
     for row in selected:
         symbol = str(row.get("symbol") or "").strip()
         if not symbol or symbol in removed_symbols:
             continue
-        existing = get_pool_analysis_run(day, symbol, db_path=db_path)
-        if existing is not None and existing.get("status") in ("queued", "completed"):
-            # queued = 已建会话待入队/在跑；completed = 当日已完成（对账后可见）——
-            # 两者都不重复建会话、不重复烧分析（issue #456）。
+        # 会话标题带股票名（消费 selection_pool.stock_name，PR #520 的展示字段）；
+        # 缺名回退纯代码，与池行缺名的 warning 口径一致（pipeline.py 同款兜底）。
+        stock_name = str(row.get("stock_name") or "").strip()
+        if stock_name:
+            display_name = f"{stock_name}({symbol}) {display_suffix}"
+        else:
+            display_name = f"{symbol} {display_suffix}"
+        candidate = DispatchCandidate(symbol=symbol, display_name=display_name, source=source)
+        # 幂等/重派/建会话/入队/落状态统一走 dispatch primitive：
+        # queued/completed 跳过；failed/dispatch_failed/session_failed 重派一律新会话
+        # （issue #546：终态会话不被快路径重置，复用即被队列轮询判死）。
+        outcome = dispatch_candidate(candidate, ledger, enqueue=enqueue)
+        if outcome.outcome == "skipped":
             result["skipped_existing"] += 1
             continue
-        # 重派（failed/dispatch_failed/session_failed 行）一律创建全新会话：终态会话
-        # 从不被快路径重置为 running，复用入队即被队列终态轮询（TERMINAL_STATES）
-        # 判死——10-28 opencode 宕机恢复实操 9 只复用会话秒灭（issue #546）。旧会话
-        # 原样保留作审计；下方 record_pool_analysis_run 的 upsert 把运行行
-        # session_id 更新为新会话。
-        session_id = ""
-        if not session_id:
-            # 会话标题带股票名（消费 selection_pool.stock_name，PR #520 的展示字段）；
-            # 缺名回退纯代码，与池行缺名的 warning 口径一致（pipeline.py 同款兜底）。
-            stock_name = str(row.get("stock_name") or "").strip()
-            if stock_name:
-                display_name = f"{stock_name}({symbol}) {display_suffix}"
-            else:
-                display_name = f"{symbol} {display_suffix}"
-            try:
-                session_id = lifecycle.begin_analysis(
-                    display_name=display_name,
-                    user_message=f"对 {symbol} 进行深度分析",
-                    stock_code=symbol,
-                    source=source,
-                )
-            except Exception as exc:  # noqa: BLE001 -- 单标的会话失败不阻断整批
-                logger.exception("自动选股分析建会话失败 %s", symbol)
-                record_pool_analysis_run(
-                    day, symbol, "", "session_failed", str(exc), pool=pool, db_path=db_path
-                )
-                result["dispatch_failed"] += 1
-                continue
-            record_pool_analysis_run(
-                day, symbol, session_id, "queued", None, pool=pool, db_path=db_path
-            )
-
-        if enqueue is None:
-            record_pool_analysis_run(
-                day,
-                symbol,
-                session_id,
-                "dispatch_failed",
-                "enqueue unavailable",
-                pool=pool,
-                db_path=db_path,
-            )
+        if outcome.outcome in ("session_failed", "dispatch_failed"):
             result["dispatch_failed"] += 1
             continue
-        try:
-            dispatched = bool(enqueue(symbol, session_id))
-        except Exception as exc:  # noqa: BLE001 -- 入队失败留痕，补跑重派走全新会话
-            logger.exception("自动选股分析入队失败 %s", symbol)
-            record_pool_analysis_run(
-                day, symbol, session_id, "dispatch_failed", str(exc), pool=pool, db_path=db_path
-            )
-            result["dispatch_failed"] += 1
-            continue
-        if not dispatched:
-            record_pool_analysis_run(
-                day,
-                symbol,
-                session_id,
-                "dispatch_failed",
-                "enqueue returned false",
-                pool=pool,
-                db_path=db_path,
-            )
-            result["dispatch_failed"] += 1
-            continue
-        record_pool_analysis_run(
-            day, symbol, session_id, "queued", None, pool=pool, db_path=db_path
-        )
         result["started"] += 1
         result["started_symbols"].append(symbol)
 

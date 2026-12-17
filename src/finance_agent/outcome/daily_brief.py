@@ -26,6 +26,7 @@ from finance_agent.llm.gateway import complete_text
 from finance_agent.outcome.ops.decision_mix import action_from_snapshot, compute_decision_mix
 from finance_agent.outcome.ops.model import last_job_run
 from finance_agent.prompts.loader import load_prompt_with_meta
+from finance_agent.screening.dispatch import project_pool_dispatch_rows
 
 logger = logging.getLogger("finance_agent.outcome.daily_brief")
 
@@ -132,18 +133,9 @@ def _screening_facts(path: Path, as_of: str, sessions_db: Path | None = None) ->
             (as_of,),
         )
         # 库内 status 是「派发状态」（queued=已入队 / dispatch_failed / session_failed），
-        # 不是会话终态；改名后喂给 LLM，避免与 sessions.status 混淆成矛盾。
-        runs = [
-            {
-                "symbol": row.get("symbol"),
-                "session_id": row.get("session_id"),
-                "dispatch_status": (
-                    "enqueued" if row.get("status") == "queued" else row.get("status")
-                ),
-                "error": row.get("error"),
-            }
-            for row in raw_runs
-        ]
+        # 不是会话终态；投影统一由 dispatch 模块做（queued→enqueued），避免与
+        # sessions.status 混淆成矛盾。
+        runs = project_pool_dispatch_rows(raw_runs)
     except sqlite3.Error as exc:
         logger.warning("读取 pool_analysis_runs 失败（%s）", exc)
     # 小票池运行行（add-microcap-lane-analysis T7）：与主档行分开成独立输入键，
@@ -156,17 +148,7 @@ def _screening_facts(path: Path, as_of: str, sessions_db: Path | None = None) ->
             "WHERE trade_date = ? AND pool = 'microcap' ORDER BY symbol",
             (as_of,),
         )
-        microcap_runs = [
-            {
-                "symbol": row.get("symbol"),
-                "session_id": row.get("session_id"),
-                "dispatch_status": (
-                    "enqueued" if row.get("status") == "queued" else row.get("status")
-                ),
-                "error": row.get("error"),
-            }
-            for row in raw_mc
-        ]
+        microcap_runs = project_pool_dispatch_rows(raw_mc)
     except sqlite3.Error as exc:
         logger.warning("读取小票运行行失败（%s）", exc)
     microcap_equity = _read_microcap_equity()

@@ -86,6 +86,14 @@ from finance_agent.memory.semantic import (  # noqa: E402
 from finance_agent.models import HoldingsContext  # noqa: E402
 from finance_agent.pipeline_runner import PipelineRunner, build_layer_tree  # noqa: E402
 from finance_agent.screening import rules_config  # noqa: E402
+from finance_agent.screening.dispatch import (  # noqa: E402
+    DISPATCH_GRACE_DEFAULT_SECONDS,
+    POOL_DISPATCH_GRACE_ENV,
+    REPORT_TRIGGER_DISPATCH_GRACE_ENV,
+    report_dispatch_snapshot,
+    resolve_dispatch_grace,
+    run_dispatch_on_loop,
+)
 from finance_agent.screening.freshness import screening_freshness_removals  # noqa: E402
 from finance_agent.screening.pipeline import (  # noqa: E402
     latest_successful_pool,
@@ -3708,34 +3716,19 @@ def _enqueue_pool_analysis(symbol: str, session_id: str) -> bool:
     return True
 
 
-# 派发交付超时后的二次等待窗口（issue #490 延伸）：交付窗被派发前的实时 WebSearch
-# 事件重校验（冷缓存 4~15s/只）打穿时，先给一个宽限窗口取回 prepare 的真实摘要，
-# 取不到才退化为本池当日运行行快照。env 可调（手滑 WARN 回退默认）。
-_DISPATCH_GRACE_DEFAULT_SECONDS = 120.0
-_DISPATCH_GRACE_ENV = "AUTO_POOL_DISPATCH_GRACE_SECONDS"
+# 派发交付超时后的二次等待窗口（issue #490）：实现归 dispatch 模块（候选 2）；
+# 此处保留池分析公开辅助别名，环境变量仍为 AUTO_POOL_DISPATCH_GRACE_SECONDS。
+_DISPATCH_GRACE_DEFAULT_SECONDS = DISPATCH_GRACE_DEFAULT_SECONDS
+_DISPATCH_GRACE_ENV = POOL_DISPATCH_GRACE_ENV
 
 
 def _resolve_dispatch_grace(grace: float | None) -> float:
-    """宽限窗口秒数：显式参数优先；env 非数值/负数 WARN 回退默认。"""
-    if grace is not None:
-        return max(0.0, float(grace))
-    raw = os.getenv(_DISPATCH_GRACE_ENV)
-    if raw is None:
-        return _DISPATCH_GRACE_DEFAULT_SECONDS
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        _logger.warning(
-            "%s 非法（%r），回退 %s",
-            _DISPATCH_GRACE_ENV,
-            raw,
-            _DISPATCH_GRACE_DEFAULT_SECONDS,
-        )
-        return _DISPATCH_GRACE_DEFAULT_SECONDS
-    if value < 0:
-        _logger.warning("%s<0，回退 %s", _DISPATCH_GRACE_ENV, _DISPATCH_GRACE_DEFAULT_SECONDS)
-        return _DISPATCH_GRACE_DEFAULT_SECONDS
-    return value
+    """宽限窗口秒数（池分析默认 env 口径）；实现委托 dispatch.resolve_dispatch_grace。"""
+    return resolve_dispatch_grace(
+        grace,
+        env_name=POOL_DISPATCH_GRACE_ENV,
+        default=DISPATCH_GRACE_DEFAULT_SECONDS,
+    )
 
 
 def submit_pool_analysis_batch(
@@ -3747,24 +3740,11 @@ def submit_pool_analysis_batch(
 ) -> dict[str, Any]:
     """调度线程入口：在 uvicorn 主循环上准备并投递自动分析批次。
 
-    ``pool`` 指定池档位（``'main'`` 主档 / ``'microcap'`` 小票通道，
-    add-microcap-lane-analysis T5），原样透传 ``prepare_pool_analysis_batch``。
-
-    只等待「建会话 + 入队」完成，不等待分析本身；分析由 ``AnalyzeQueue`` 在后台
-    补位执行并复用既有 SSE/journal。注意派发前还有一次实时 WebSearch 事件重校验
-    （每只 4~15s，冷缓存），10 只批次的交付实测 40~150s——120s 交付窗会被打穿。
-
-    交付等待超时 ≠ 派发失败（issue #490）：prepare 在 ``to_thread`` 里每建好一只
-    就落库（queued），超时只说明「主循环交付结果来不及返回」，行仍在派发。故超时
-    后**先等一个宽限窗口**（``grace``，默认 120s，env
-    ``AUTO_POOL_DISPATCH_GRACE_SECONDS``）取回 prepare 的真实摘要，取不到才退化
-    为当日 ``pool_analysis_runs`` **本池**快照并标 ``dispatch_in_progress``。
-    **不立刻 cancel 协程**——cancel 会丢弃 prepare 摘要，2026-12-04 因此把随后
-    实际派发的 10 只报成 0；同日小票作业的无池过滤快照又把主池 10 只算进自己摘要。
+    ``pool`` 指定池档位（``'main'`` 主档 / ``'microcap'`` 小票通道），
+    原样透传 ``prepare_pool_analysis_batch``。交付等待与超时/宽限桥接由
+    ``dispatch.run_dispatch_on_loop`` 提供；超时仍取不到摘要才回退到本池
+    当日 ``pool_analysis_runs`` 快照并标 ``dispatch_in_progress``。
     """
-    loop = _MAIN_LOOP
-    if loop is None or loop.is_closed():
-        raise RuntimeError("主事件循环不可用：自动选股分析只能在后端进程内触发")
 
     async def _run() -> dict[str, Any]:
         return await asyncio.to_thread(
@@ -3774,32 +3754,19 @@ def submit_pool_analysis_batch(
             enqueue=_enqueue_pool_analysis,
         )
 
-    future = asyncio.run_coroutine_threadsafe(_run(), loop)
-    try:
-        return future.result(timeout=timeout)
-    except TimeoutError:
-        pass
+    bridge = run_dispatch_on_loop(
+        _MAIN_LOOP,
+        _run,
+        timeout=timeout,
+        grace=grace,
+        grace_env=POOL_DISPATCH_GRACE_ENV,
+        grace_default=DISPATCH_GRACE_DEFAULT_SECONDS,
+        label="池分析",
+    )
+    if bridge.summary is not None:
+        return bridge.summary
 
-    # 超时 ≠ 失败：先给宽限窗口拿真实结果（不 cancel——cancel 只剩超时瞬间的快照）。
-    grace_seconds = _resolve_dispatch_grace(grace)
-    if grace_seconds > 0:
-        try:
-            summary = future.result(timeout=grace_seconds)
-        except TimeoutError:
-            summary = None
-        if summary is not None:
-            summary["delivered_after_timeout"] = True
-            _logger.warning(
-                "池分析派发交付超时（%.0fs）后 %.0fs 内完成：status=%s started=%s；"
-                "摘要按 prepare 真实结果披露",
-                timeout,
-                grace_seconds,
-                summary.get("status"),
-                summary.get("started"),
-            )
-            return summary
-
-    future.cancel()  # to_thread 不可中断，尽力而为；结果被丢弃不影响已落库行
+    grace_seconds = bridge.grace_seconds
     day = datetime.now().strftime("%Y-%m-%d")
     try:
         rows = list_pool_analysis_runs(day, pool=pool)
@@ -3829,12 +3796,19 @@ def submit_pool_analysis_batch(
 
 
 def submit_report_trigger_batch(
-    *, dry_run: bool = False, doc_keys: list[str] | None = None, timeout: float = 120.0
+    *,
+    dry_run: bool = False,
+    doc_keys: list[str] | None = None,
+    timeout: float = 120.0,
+    grace: float | None = None,
 ) -> dict[str, Any]:
-    """调度线程入口：研报触发关联分析（默认关闭由 run_report_trigger_daily 判定）。"""
-    loop = _MAIN_LOOP
-    if loop is None or loop.is_closed():
-        raise RuntimeError("主事件循环不可用：研报触发分析只能在后端进程内触发")
+    """调度线程入口：研报触发关联分析（默认关闭由 run_report_trigger_daily 判定）。
+
+    交付等待与池分析共用 ``dispatch.run_dispatch_on_loop``：超时后先等宽限窗口
+    （``grace`` / env ``REPORT_TRIGGER_DISPATCH_GRACE_SECONDS``，默认 120s）取回
+    真实摘要；仍取不到才回退到当日 ``report_analysis_runs`` 快照标
+    ``timeout_partial``（不把交付超时误报成派发失败）。
+    """
 
     async def _run() -> dict[str, Any]:
         from finance_agent.screening.report_trigger import (
@@ -3851,7 +3825,46 @@ def submit_report_trigger_batch(
             enqueue=None if dry_run else _enqueue_pool_analysis,
         )
 
-    return asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=timeout)
+    bridge = run_dispatch_on_loop(
+        _MAIN_LOOP,
+        _run,
+        timeout=timeout,
+        grace=grace,
+        grace_env=REPORT_TRIGGER_DISPATCH_GRACE_ENV,
+        grace_default=DISPATCH_GRACE_DEFAULT_SECONDS,
+        label="研报触发分析",
+    )
+    if bridge.summary is not None:
+        return bridge.summary
+
+    grace_seconds = bridge.grace_seconds
+    day = datetime.now().strftime("%Y-%m-%d")
+    try:
+        snapshot = report_dispatch_snapshot(day, doc_keys=doc_keys)
+    except Exception:  # noqa: BLE001 - 披露失败不得把超时升级成崩溃
+        snapshot = {"dispatched_so_far": 0, "queued": 0}
+    dispatched = snapshot["dispatched_so_far"]
+    queued = snapshot["queued"]
+    _logger.warning(
+        "研报触发派发交付超时（%.0fs，宽限 %.0fs 内未返回），当日触发表已落库 %d 条"
+        "（queued=%d），派发仍在后台继续，由 AnalyzeQueue 接续",
+        timeout,
+        grace_seconds,
+        dispatched,
+        queued,
+    )
+    return {
+        "trade_date": day,
+        "status": "timeout_partial",
+        "dispatched_so_far": dispatched,
+        "queued": queued,
+        "dispatch_in_progress": True,
+        "note": (
+            f"等待派发交付超时（{timeout:.0f}s，另补等 {grace_seconds:.0f}s 未取回结果）；"
+            f"研报触发快照已落库 {dispatched} 条（queued={queued}），派发仍在后台继续，"
+            "实际数量以 report_analysis_runs 为准，勿按失败重跑"
+        ),
+    }
 
 
 @app.post("/api/research/reports/{doc_key}/trigger-analysis")
