@@ -4,45 +4,12 @@
 // - 决策 8：web_search / batch_web_search 走 search item，不进 tool_call item
 
 import type { SSEEvent, TimelineItem, ToolCallEntry, UIMessage } from './types'
-
-// 搜索类工具集合（与 App.tsx isSearchTool 保持一致；放这里避免 timeline.ts -> App.tsx 循环依赖）
-const SEARCH_TOOL_NAMES = new Set<string>(['web_search', 'batch_web_search'])
-
-// 判断工具是否为搜索类（web_search / batch_web_search）
-function isSearchToolName(name: string): boolean {
-  return SEARCH_TOOL_NAMES.has(name)
-}
-
-// 从思考内容中提取首个 ## 二级标题作为横幅标题（与 App.tsx extractThinkingTitle 同策略，
-// 复制于此避免循环依赖；两处需保持同步）
-function extractThinkingTitleLocal(content: string): string | undefined {
-  if (!content) return undefined
-  const match = content.match(/^\s*##\s+(.+?)\s*$/m)
-  return match ? match[1] : undefined
-}
-
-// 将工具结果浓缩为简短文本（与 App.tsx summarizeToolResult 同策略）
-function summarizeToolResultLocal(result: unknown): string {
-  if (typeof result === 'string') return result.substring(0, 150)
-  if (Array.isArray(result)) {
-    return result
-      .slice(0, 3)
-      .map((r) => (r as Record<string, unknown>)?.title || (r as Record<string, unknown>)?.name || (r as Record<string, unknown>)?.code || JSON.stringify(r).substring(0, 50))
-      .join('、')
-  }
-  if (result && typeof result === 'object') {
-    return JSON.stringify(result).substring(0, 150)
-  }
-  return ''
-}
-
-// 将工具调用参数浓缩为展示文本（query / queries 优先，其余 JSON）
-function summarizeToolArgs(args: Record<string, unknown> | undefined): string {
-  if (!args) return ''
-  if (typeof args.query === 'string') return args.query
-  if (Array.isArray(args.queries)) return args.queries.join('、')
-  return Object.keys(args).length ? JSON.stringify(args) : ''
-}
+import {
+  extractThinkingTitle,
+  isSearchTool,
+  summarizeToolArgs,
+  summarizeToolResult,
+} from './lib/agentEvents'
 
 // 向 timeline 追加/累加一个 thinking token：末尾是 thinking item 则累加，否则新建
 function appendThinkingToken(timeline: TimelineItem[], token: string): TimelineItem[] {
@@ -159,7 +126,7 @@ export function applyChatStreamEvent(msg: UIMessage, event: SSEEvent): UIMessage
 
     case 'tool_call': {
       // 搜索类工具由 search_* 事件驱动 SearchBanner，不生成 tool_call item
-      if (isSearchToolName(event.name)) return msg
+      if (isSearchTool(event.name)) return msg
       // 思考后接工具调用：末尾未完成 thinking item 显式收口
       return {
         ...msg,
@@ -172,8 +139,8 @@ export function applyChatStreamEvent(msg: UIMessage, event: SSEEvent): UIMessage
 
     case 'tool_result': {
       // 搜索类工具结果由 search_result 事件驱动，不进入 tool_call item
-      if (isSearchToolName(event.name)) return msg
-      const resultSummary = summarizeToolResultLocal(event.result)
+      if (isSearchTool(event.name)) return msg
+      const resultSummary = summarizeToolResult(event.result)
       const next = timeline.slice()
       // 优先：同名且 done=false 的最近 item
       let idx = -1
@@ -218,7 +185,7 @@ export function applyChatStreamEvent(msg: UIMessage, event: SSEEvent): UIMessage
       // 流式结束：所有 thinking item 收口并提取标题写入 title
       const next = closeAllThinking(timeline).map((item) =>
         item.type === 'thinking' && item.title === undefined
-          ? { ...item, title: extractThinkingTitleLocal(item.content) }
+          ? { ...item, title: extractThinkingTitle(item.content) }
           : item,
       )
       return { ...msg, streaming: false, agentTimeline: next }
@@ -265,11 +232,11 @@ export function buildTimelineFromHistory(
 ): TimelineItem[] {
   const timeline: TimelineItem[] = []
   if (thinking) {
-    timeline.push({ type: 'thinking', content: thinking, title: extractThinkingTitleLocal(thinking) })
+    timeline.push({ type: 'thinking', content: thinking, title: extractThinkingTitle(thinking) })
   }
   for (const tc of toolCalls ?? []) {
     // 搜索类工具由独立搜索横幅承载，历史恢复时不还原到工具调用横幅
-    if (isSearchToolName(tc.name)) continue
+    if (isSearchTool(tc.name)) continue
     timeline.push({
       type: 'tool_call',
       name: tc.name,

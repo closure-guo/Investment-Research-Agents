@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
 import ReactECharts from 'echarts-for-react'
 import { getChartTheme } from '../../Charts'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 
 /**
  * L2 前向记账面板（delta add-l2-forward-scorecard；spec frontend「L2 前向记账」）。
@@ -169,37 +170,29 @@ function SummaryGrid({ summary }: { summary: ForwardSummary }) {
 
 export function L2ForwardScorecardCard({ poolTier }: { poolTier: PoolTier }) {
   // null = 加载中；failed = 取数/载荷畸形（与「样本积累中」空态严格区分）
-  const [data, setData] = useState<ForwardPayload | null>(null)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let alive = true
-    setData(null)
-    setFailed(false)
-    fetch(`/api/screening/forward-scorecard?pool=${poolTier}&horizon=1&days=90`)
-      .then(resp => (resp.ok ? resp.json() : Promise.reject(new Error(String(resp.status)))))
-      .then((payload: ForwardPayload) => {
-        if (!alive) return
-        // 畸形 200 体守卫：缺 series/summary/caveats → 失败态，不炸整页
-        if (
-          !payload ||
-          !Array.isArray(payload.series) ||
-          typeof payload.summary !== 'object' ||
-          payload.summary === null ||
-          !Array.isArray(payload.caveats)
-        ) {
-          setFailed(true)
-          return
+  const { data: resourceData, status } = useResource<ForwardPayload>(
+    () =>
+      apiGet<ForwardPayload>(
+        `/api/screening/forward-scorecard?pool=${poolTier}&horizon=1&days=90`,
+        (raw) => {
+          const payload = raw as ForwardPayload
+          // 畸形 200 体守卫：缺 series/summary/caveats → 失败态，不炸整页
+          if (
+            !payload ||
+            !Array.isArray(payload.series) ||
+            typeof payload.summary !== 'object' ||
+            payload.summary === null ||
+            !Array.isArray(payload.caveats)
+          ) {
+            throw new Error('invalid forward-scorecard payload')
+          }
+          return payload
         }
-        setData(payload)
-      })
-      .catch(() => {
-        if (alive) setFailed(true)
-      })
-    return () => {
-      alive = false
-    }
-  }, [poolTier])
+      ),
+    [poolTier]
+  )
+  const data = status === 'ready' ? resourceData : null
+  const failed = status === 'error'
 
   const summary = data?.summary ?? null
   const hasSeries = (data?.series.length ?? 0) > 0

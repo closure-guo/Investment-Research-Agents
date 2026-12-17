@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { SEARCH_TOOL_NAMES, isSearchTool } from '../App'
+import { SEARCH_TOOL_NAMES, isSearchTool } from '../lib/agentEvents'
 
 describe('搜索类工具过滤', () => {
   it('SEARCH_TOOL_NAMES 包含 web_search 与 batch_web_search', () => {

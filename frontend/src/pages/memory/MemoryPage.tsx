@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import { AiBadge } from '../../components/AiBadge'
 import { PageShellC } from '../../components/shells/PageShellC'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/button'
 import type { StatusKey } from '../../design/tokens'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import { formatSessionTime } from '../../lib/format'
 import type { MemoryClause, MemoryClauseStatus, MemoryClauseListResponse } from '../../types'
 
@@ -79,26 +81,22 @@ function evidenceLines(evidence: string): string[] {
 export function MemoryPage({ onBack }: { onBack: () => void }) {
   const [filter, setFilter] = useState<MemoryClauseStatus>('pending')
   // null = 加载中；fetch 失败置 error（错误态与空态严格区分，不互相冒充）
-  const [clauses, setClauses] = useState<MemoryClause[] | null>(null)
-  const [error, setError] = useState(false)
+  const {
+    data: resourceClauses,
+    status: resourceStatus,
+    reload,
+  } = useResource<MemoryClause[]>(
+    () =>
+      apiGet<MemoryClause[]>(`/api/memory/clauses?status=${filter}`, (raw) => {
+        const body = raw as MemoryClauseListResponse
+        return body.clauses ?? []
+      }),
+    [filter]
+  )
+  // 切筛选/重取期间显示骨架（与原 setClauses(null) 语义一致）
+  const clauses = resourceStatus === 'ready' ? resourceClauses : null
+  const error = resourceStatus === 'error'
   const [selectedId, setSelectedId] = useState<string | null>(null)
-
-  const load = useCallback(async (status: MemoryClauseStatus) => {
-    setError(false)
-    setClauses(null)
-    try {
-      const resp = await fetch(`/api/memory/clauses?status=${status}`)
-      if (!resp.ok) throw new Error(String(resp.status))
-      const body = (await resp.json()) as MemoryClauseListResponse
-      setClauses(body.clauses ?? [])
-    } catch {
-      setError(true)
-    }
-  }, [])
-
-  useEffect(() => {
-    void load(filter)
-  }, [filter, load])
 
   const switchFilter = (next: MemoryClauseStatus) => {
     setFilter(next)
@@ -118,10 +116,10 @@ export function MemoryPage({ onBack }: { onBack: () => void }) {
       } finally {
         // 成功重取（条款迁出当前视图）；失败也重取，令本地视图与服务端对齐
         // （404 = 条款已被处理/不存在，重取后幽灵条目消失）
-        await load(filter)
+        reload()
       }
     },
-    [filter, load]
+    [reload]
   )
 
   return (
@@ -171,7 +169,7 @@ export function MemoryPage({ onBack }: { onBack: () => void }) {
         {error ? (
           <div data-testid="memory-error" className="flex items-center gap-2 px-6 py-8 text-sm text-foreground">
             条款加载失败
-            <Button variant="ghost" size="sm" data-testid="memory-retry" onClick={() => { void load(filter) }}>
+            <Button variant="ghost" size="sm" data-testid="memory-retry" onClick={() => reload()}>
               重试
             </Button>
           </div>

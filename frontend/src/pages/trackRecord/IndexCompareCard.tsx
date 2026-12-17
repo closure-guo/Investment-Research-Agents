@@ -1,38 +1,30 @@
-import { useEffect, useState } from 'react'
-
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import type { IndexCompareResponse } from '../../types'
 import type { TrackTimeSpan } from '../../lib/trackPrefs'
 
 // 跑赢指数对比卡片(add-index-performance-compare):组合区间收益 vs 主要指数同期收益。
 // span 随战绩页跨度偏好传入;指数缺数灰显,beat 直读比较(与判定链 ±2% 带无关)。
 export function IndexCompareCard({ span }: { span: TrackTimeSpan }) {
-  const [data, setData] = useState<IndexCompareResponse | null>(null)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let alive = true
-    // span 切换即换窗口:旧窗口数据必须立刻清除,防止新窗口拉取失败时
-    // 旧摘要/对比条残留造成跨窗口混排(Task 8 审查修复)
-    setData(null)
-    setFailed(false)
-    fetch(`/api/v1/track-record/index-compare?span=${span}`)
-      .then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d: IndexCompareResponse) => {
-        // 畸形 200 体守卫(代理错误页等):缺 indices 直通 setData 会在渲染期
-        // data.indices.every 抛 TypeError 炸整页 → 在 fetch 边界拦下走失败态
-        if (!d || !Array.isArray(d.indices)) {
-          if (alive) setFailed(true)
-          return
+  // span 切换即换窗口：旧窗口数据在 loading 期间被 status 掩蔽、不渲染，
+  // 防止新窗口拉取失败时旧摘要/对比条残留造成跨窗口混排
+  const { data: resourceData, status } = useResource<IndexCompareResponse>(
+    () =>
+      apiGet<IndexCompareResponse>(
+        `/api/v1/track-record/index-compare?span=${span}`,
+        (raw) => {
+          // 畸形 200 体守卫(代理错误页等):缺 indices 直通渲染会在 data.indices.every 抛 TypeError
+          const data = raw as IndexCompareResponse
+          if (!data || !Array.isArray(data.indices)) {
+            throw new Error('invalid index-compare payload')
+          }
+          return data
         }
-        if (alive) setData(d)
-      })
-      .catch(() => {
-        if (alive) setFailed(true)
-      })
-    return () => {
-      alive = false
-    }
-  }, [span])
+      ),
+    [span]
+  )
+  const data = status === 'ready' ? resourceData : null
+  const failed = status === 'error'
 
   return (
     <div

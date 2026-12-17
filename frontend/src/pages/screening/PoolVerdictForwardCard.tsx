@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 
 /**
  * 池分析裁决前向记账卡（fix-analysis-pipeline-gaps 13.x / spec stock-screening）。
@@ -64,30 +66,21 @@ function GroupCell({ label, group, testId }: { label: string; group: GroupReadin
 
 export function PoolVerdictForwardCard({ poolTier }: { poolTier: PoolTier }) {
   const [horizon, setHorizon] = useState<number>(1)
-  const [data, setData] = useState<VerdictForwardPayload | null>(null)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let alive = true
-    setData(null)
-    setFailed(false)
-    fetch(`/api/screening/pool-verdict-forward?pool=${poolTier}&horizon=${horizon}`)
-      .then(resp => (resp.ok ? resp.json() : Promise.reject(new Error(String(resp.status)))))
-      .then((payload: unknown) => {
-        if (!alive) return
-        if (!isValidPayload(payload)) {
-          setFailed(true)
-          return
+  const { data: resourceData, status } = useResource<VerdictForwardPayload>(
+    () =>
+      apiGet<VerdictForwardPayload>(
+        `/api/screening/pool-verdict-forward?pool=${poolTier}&horizon=${horizon}`,
+        (payload) => {
+          if (!isValidPayload(payload)) {
+            throw new Error('invalid pool-verdict-forward payload')
+          }
+          return payload
         }
-        setData(payload)
-      })
-      .catch(() => {
-        if (alive) setFailed(true)
-      })
-    return () => {
-      alive = false
-    }
-  }, [poolTier, horizon])
+      ),
+    [poolTier, horizon]
+  )
+  const data = status === 'ready' ? resourceData : null
+  const failed = status === 'error'
 
   return (
     <div

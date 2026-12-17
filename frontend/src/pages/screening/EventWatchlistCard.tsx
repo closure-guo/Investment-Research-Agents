@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '../../components/ui/button'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import type {
   EventAnalyzeResponse,
   EventEvidenceRef,
@@ -148,11 +150,30 @@ function elementCards(item: EventWatchlistItem): ElementCard[] {
 }
 
 export function EventWatchlistCard({ queue = NO_QUEUE, onAnalysisStarted }: EventWatchlistCardProps) {
-  // null = 取数中；failed = 接口失败/载荷畸形（与空清单严格区分）
-  const [data, setData] = useState<EventWatchlistItem[] | null>(null)
-  const [failed, setFailed] = useState(false)
   const [source, setSource] = useState('')
-  const [reloadToken, setReloadToken] = useState(0)
+  // 取数状态机由 useResource 拥有：idle/loading → ready / error（畸形 200 载荷按 error）
+  const {
+    data: resourceData,
+    status: resourceStatus,
+    reload,
+  } = useResource<EventWatchlistItem[]>(
+    () =>
+      apiGet<EventWatchlistItem[]>(
+        `/api/events/watchlist${source === '' ? '' : `?source=${encodeURIComponent(source)}`}`,
+        (raw) => {
+          const payload = raw as EventWatchlistResponse
+          // 畸形 200 体守卫：items 非数组 → 失败态，不炸整页（与空清单严格区分）
+          if (!payload || !Array.isArray(payload.items)) {
+            throw new Error('invalid event watchlist payload')
+          }
+          return payload.items
+        }
+      ),
+    [source]
+  )
+  // null = 取数中/失败；failed = 接口失败/载荷畸形（与空清单严格区分）
+  const data = resourceStatus === 'ready' ? resourceData : null
+  const failed = resourceStatus === 'error'
   // 清单渲染窗口（分页式追加）与行内展开态（默认折叠，明细按需渲染）
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   const [expanded, setExpanded] = useState<Record<number, boolean>>({})
@@ -161,34 +182,12 @@ export function EventWatchlistCard({ queue = NO_QUEUE, onAnalysisStarted }: Even
   const [busy, setBusy] = useState<Record<number, boolean>>({})
   const [analyzeError, setAnalyzeError] = useState<Record<number, string>>({})
 
+  // 换来源/重试后回到首屏窗口，折叠态一并复位（旧展开态对新清单无意义）
   useEffect(() => {
-    let alive = true
-    setFailed(false)
-    setData(null)
-    const query = source === '' ? '' : `?source=${encodeURIComponent(source)}`
-    fetch(`/api/events/watchlist${query}`)
-      .then(resp => (resp.ok ? resp.json() : Promise.reject(new Error(String(resp.status)))))
-      .then((payload: EventWatchlistResponse) => {
-        if (!alive) return
-        // 畸形 200 体守卫：items 非数组 → 失败态，不炸整页（不同款于空清单）
-        if (!payload || !Array.isArray(payload.items)) {
-          setFailed(true)
-          return
-        }
-        setData(payload.items)
-        // 换来源/重试后回到首屏窗口，折叠态一并复位（旧展开态对新清单无意义）
-        setVisibleCount(PAGE_SIZE)
-        setExpanded({})
-      })
-      .catch(() => {
-        if (!alive) return
-        setFailed(true)
-        setData(null)
-      })
-    return () => {
-      alive = false
-    }
-  }, [source, reloadToken])
+    if (resourceData === null) return
+    setVisibleCount(PAGE_SIZE)
+    setExpanded({})
+  }, [resourceData])
 
   const queueBySession = useMemo(
     () => new Map(queue.map(entry => [entry.session_id, entry.state])),
@@ -289,7 +288,7 @@ export function EventWatchlistCard({ queue = NO_QUEUE, onAnalysisStarted }: Even
             data-testid="event-watchlist-retry"
             variant="ghost"
             size="sm"
-            onClick={() => setReloadToken(token => token + 1)}
+            onClick={() => reload()}
           >
             重试
           </Button>

@@ -5,6 +5,8 @@ import type { ExportFileInfo, DownloadType } from '../../types'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { Input } from '../../components/ui/input'
 import { Button } from '../../components/ui/button'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import { FileRow } from './FileRow'
 
 const TYPE_TABS: { key: DownloadType | 'all'; label: string }[] = [
@@ -24,8 +26,17 @@ const MAX_STAGGER_DELAY = 0.6
 
 export function DownloadCenter({ onBack }: { onBack: () => void }) {
   // null = 加载中；error = 接口失败（与空态严格区分，失败不得以空态冒充）
-  const [files, setFiles] = useState<ExportFileInfo[] | null>(null)
-  const [error, setError] = useState(false)
+  const {
+    data: files,
+    status: resourceStatus,
+    reload,
+    setData: setFiles,
+  } = useResource<ExportFileInfo[]>(
+    () => apiGet<ExportFileInfo[]>('/api/files'),
+    [],
+    { onError: () => toast.error('文件列表加载失败') }
+  )
+  const error = resourceStatus === 'error'
   const [search, setSearch] = useState('')
   const [tab, setTab] = useState<DownloadType | 'all'>('all')
   const [pendingDelete, setPendingDelete] = useState<ExportFileInfo | null>(null)
@@ -39,21 +50,6 @@ export function DownloadCenter({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     if (files !== null) setEntered(true)
   }, [files])
-
-  const load = useCallback(async () => {
-    setError(false)
-    setFiles(null)
-    try {
-      const resp = await fetch('/api/files')
-      if (!resp.ok) throw new Error(String(resp.status))
-      setFiles((await resp.json()) as ExportFileInfo[])
-    } catch {
-      setError(true)
-      toast.error('文件列表加载失败')
-    }
-  }, [])
-
-  useEffect(() => { load() }, [load])
 
   const filtered = useMemo(
     () =>
@@ -103,16 +99,14 @@ export function DownloadCenter({ onBack }: { onBack: () => void }) {
     setPendingDelete(null)
     if (!target) return
     // 乐观移除（动画先行），失败按 created_at 回滚到原位
-    setFiles(prev => (prev ?? []).filter(f => f.file_name !== target.file_name))
+    setFiles((files ?? []).filter(f => f.file_name !== target.file_name))
     try {
       const resp = await fetch(`/api/files/${encodeURIComponent(target.file_name)}`, { method: 'DELETE' })
       if (!resp.ok) throw new Error(String(resp.status))
       toast.success('已删除')
     } catch {
-      setFiles(prev => {
-        const rest = (prev ?? []).filter(f => f.file_name !== target.file_name)
-        return [...rest, target].sort((a, b) => b.created_at - a.created_at)
-      })
+      const rest = (files ?? []).filter(f => f.file_name !== target.file_name)
+      setFiles([...rest, target].sort((a, b) => b.created_at - a.created_at))
       toast.error('删除失败，请重试')
     }
   }
@@ -169,7 +163,7 @@ export function DownloadCenter({ onBack }: { onBack: () => void }) {
           <div data-testid="downloads-error" className="flex flex-col items-center justify-center py-24 gap-3">
             <i className="fas fa-triangle-exclamation text-2xl text-destructive"></i>
             <p className="text-sm text-muted-foreground">文件列表加载失败</p>
-            <Button onClick={load} variant="default" size="sm" className="motion-reduce:transition-none">
+            <Button onClick={() => reload()} variant="default" size="sm" className="motion-reduce:transition-none">
               重试
             </Button>
           </div>

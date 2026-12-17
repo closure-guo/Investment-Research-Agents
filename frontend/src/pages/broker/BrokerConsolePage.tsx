@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
 import ReactECharts from 'echarts-for-react'
 import { getChartTheme } from '../../Charts'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import { PageShellA, type ShellMetricBlock, type ShellTab } from '../../components/shells/PageShellA'
 import { EMPTY_VALUE, signToken } from '../../design/format'
 import { BrokerGateTable } from './BrokerGateTable'
@@ -88,40 +89,33 @@ function PositionsValuePie({ rows }: { rows: BrokerPositionsResponse['positions'
 
 export function BrokerConsolePage({ onBack }: { onBack: () => void }) {
   // null = 加载中；error = 取数失败（与「空账户」空态严格区分）
-  const [overview, setOverview] = useState<BrokerOverview | null>(null)
-  const [positions, setPositions] = useState<BrokerPositionsResponse | null>(null)
-  const [orders, setOrders] = useState<BrokerOrderRow[] | null>(null)
-  const [gateLog, setGateLog] = useState<BrokerOrderRow[] | null>(null)
-  const [error, setError] = useState(false)
-
-  const load = useCallback(async () => {
-    setError(false)
-    setOverview(null)
-    setPositions(null)
-    setOrders(null)
-    setGateLog(null)
-    try {
-      const [overviewResp, positionsResp, ordersResp, gateResp] = await Promise.all([
-        fetch('/api/broker/overview'),
-        fetch('/api/broker/positions'),
-        fetch('/api/broker/orders'),
-        fetch('/api/broker/gate-log'),
+  const { data: payload, status: resourceStatus, reload } = useResource<{
+    overview: BrokerOverview
+    positions: BrokerPositionsResponse
+    orders: BrokerOrderRow[]
+    gateLog: BrokerOrderRow[]
+  }>(
+    async () => {
+      const [overview, positions, orders, gateLog] = await Promise.all([
+        apiGet<BrokerOverview>('/api/broker/overview'),
+        apiGet<BrokerPositionsResponse>('/api/broker/positions'),
+        apiGet<BrokerOrdersResponse>('/api/broker/orders'),
+        apiGet<BrokerOrdersResponse>('/api/broker/gate-log'),
       ])
-      for (const resp of [overviewResp, positionsResp, ordersResp, gateResp]) {
-        if (!resp.ok) throw new Error(String(resp.status))
+      return {
+        overview,
+        positions,
+        orders: orders.orders ?? [],
+        gateLog: gateLog.orders ?? [],
       }
-      setOverview((await overviewResp.json()) as BrokerOverview)
-      setPositions((await positionsResp.json()) as BrokerPositionsResponse)
-      setOrders(((await ordersResp.json()) as BrokerOrdersResponse).orders ?? [])
-      setGateLog(((await gateResp.json()) as BrokerOrdersResponse).orders ?? [])
-    } catch {
-      setError(true)
-    }
-  }, [])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+    },
+    []
+  )
+  const overview = payload?.overview ?? null
+  const positions = payload?.positions ?? null
+  const orders = payload?.orders ?? null
+  const gateLog = payload?.gateLog ?? null
+  const error = resourceStatus === 'error'
 
   const loading = overview === null || positions === null || orders === null || gateLog === null
   const note = overview?.market_value_note ?? null
@@ -225,9 +219,7 @@ export function BrokerConsolePage({ onBack }: { onBack: () => void }) {
             <button
               type="button"
               data-testid="broker-retry"
-              onClick={() => {
-                void load()
-              }}
+              onClick={() => reload()}
               className="rounded px-2 py-1 text-xs hover:bg-muted motion-reduce:transition-none"
             >
               重试

@@ -365,7 +365,7 @@ export interface ToolCallEntry {
 }
 
 // Agent 时序条目：按 SSE 事件到达顺序追加，渲染时按 type 分发为独立横幅。
-// - thinking：思考片段（被搜索/工具调用断开的多段思考各自独立，title 由 extractThinkingTitle 提取）
+// - thinking：思考片段（被搜索/工具调用断开的多段思考各自独立，title 由 lib/agentEvents.extractThinkingTitle 提取）
 // - search：搜索（web_search / batch_web_search 由 search_* 事件驱动，不生成 tool_call 条目）
 // - tool_call：其他工具调用（每次调用一个独立条目）
 export type TimelineItem =

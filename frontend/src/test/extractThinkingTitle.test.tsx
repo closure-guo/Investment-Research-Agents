@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { extractThinkingTitle } from '../App'
+import { extractThinkingTitle } from '../lib/agentEvents'
 
 describe('extractThinkingTitle 思考标题提取', () => {
   it('含 ## 标题行时提取首个标题文本', () => {

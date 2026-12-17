@@ -33,7 +33,7 @@ export const DATA_PART = {
 // stream-output 测试契约：思考/工具横幅与正文同容器）
 export type MessageKind = UIMessage['type']
 
-// 工具参数展示文本是浓缩后的字符串（timeline.summarizeToolArgs 产物），
+// 工具参数展示文本是浓缩后的字符串（lib/agentEvents.summarizeToolArgs 产物），
 // 尝试还原为 JSON 对象供 tool-call 部件 args 字段使用（非对象/非法 JSON 返回 undefined）
 function parseArgsText(argsText: string): ReadonlyJSONObject | undefined {
   if (!argsText) return undefined

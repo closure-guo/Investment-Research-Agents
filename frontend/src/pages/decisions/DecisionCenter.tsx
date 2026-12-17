@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import type { DecisionRecord, DecisionStats, DecisionStatus } from '../../types'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 
 const STATUS_LABEL: Record<DecisionStatus, string> = {
   open: '持有中',
@@ -44,33 +46,29 @@ export function DecisionCenter({ onBack, onOpenSession }: {
   onOpenSession: (sessionId: string) => void
 }) {
   // null = 加载中；error 与空态严格区分（与 DownloadCenter 同规）
-  const [records, setRecords] = useState<DecisionRecord[] | null>(null)
-  const [stats, setStats] = useState<DecisionStats | null>(null)
-  const [error, setError] = useState(false)
   const [status, setStatus] = useState<DecisionStatus | 'all'>('all')
   const [ticker, setTicker] = useState('')
-
-  const load = useCallback(async () => {
-    setError(false)
-    try {
+  const { data: payload, status: resourceStatus } = useResource<{
+    records: DecisionRecord[]
+    stats: DecisionStats
+  }>(
+    async () => {
       const params = new URLSearchParams()
       if (status !== 'all') params.set('status', status)
       if (ticker.trim()) params.set('ticker', ticker.trim())
       const qs = params.toString()
-      const [listResp, statsResp] = await Promise.all([
-        fetch(`/api/decisions${qs ? `?${qs}` : ''}`),
-        fetch('/api/decisions/stats'),
+      const [records, stats] = await Promise.all([
+        apiGet<DecisionRecord[]>(`/api/decisions${qs ? `?${qs}` : ''}`),
+        apiGet<DecisionStats>('/api/decisions/stats'),
       ])
-      if (!listResp.ok || !statsResp.ok) throw new Error(String(listResp.status))
-      setRecords((await listResp.json()) as DecisionRecord[])
-      setStats((await statsResp.json()) as DecisionStats)
-    } catch {
-      setError(true)
-      toast.error('决策数据加载失败')
-    }
-  }, [status, ticker])
-
-  useEffect(() => { void load() }, [load])
+      return { records, stats }
+    },
+    [status, ticker],
+    { onError: () => toast.error('决策数据加载失败') }
+  )
+  const records = payload?.records ?? null
+  const stats = payload?.stats ?? null
+  const error = resourceStatus === 'error'
 
   const rows = records ?? []
 

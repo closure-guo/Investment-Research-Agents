@@ -10,10 +10,29 @@
 // - 门禁拒绝（409/422）一律落到可见的 `eval-ops-error` 横幅，不静默、不转圈。
 // - 「最近一次运行」跳过 kind=config-change 的审计行（后端 last_run 可能是审计行），
 //   审计行按 kind 在卡片上单独披露。
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button } from '../../../components/ui/button'
 import { Textarea } from '../../../components/ui/textarea'
+import {
+  auditRunOf,
+  detailText,
+  fetchOpsCaliber,
+  fetchOpsJobs,
+  fetchOpsPrereg,
+  fetchOpsReports,
+  fmtSummary,
+  initialOpsRunState,
+  lastRunText,
+  latestRealRun,
+  opsRunPendingJobId,
+  opsRunReducer,
+  pad2,
+  runRefusalText,
+  runStatusLabel,
+  scheduleText,
+  triggerOpsJobRun,
+} from '../../../lib/ops'
 import type {
   OpsCaliber, OpsCohortState, OpsJobStatus, OpsJobsResponse, OpsPreregVersion,
   OpsReportEntry, OpsRun,
@@ -47,9 +66,6 @@ const MAX_UNRESOLVABLE_RATE = 0.10
 // cohort 单日成本量级（spec「开启需确认并审计」点名的估算数字；明细见预登记「成本分型」）
 const COHORT_DAILY_ESTIMATE = '≈1.7M tokens/日'
 
-const RUN_STATUS_LABEL: Record<string, string> = {
-  running: '运行中', ok: '成功', failed: '失败', 'skipped-disabled': '空转（开关关闭）',
-}
 const KIND_LABEL: Record<string, string> = { scheduled: '定时', manual: '手动补跑', 'config-change': '配置变更' }
 const POSITIONING_LABEL: Record<string, string> = {
   pathway: '通路验证', upper_bound: '泄漏污染下的上界证据', skill: '技能定位',
@@ -75,8 +91,6 @@ const TABS: Array<{ id: TabId; label: string }> = [
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
 
-const pad2 = (n: number) => String(n).padStart(2, '0')
-
 /** token 数千分位（预算/花费展示；两处口径一致） */
 function fmtTokens(n: number | null | undefined): string {
   if (n === null || n === undefined || Number.isNaN(n)) return '—'
@@ -87,70 +101,6 @@ function fmtTokens(n: number | null | undefined): string {
 function fmtPct(value: number | null | undefined, digits = 1): string {
   if (value === null || value === undefined) return '—'
   return `${(value * 100).toFixed(digits)}%`
-}
-
-/** 摘要单值渲染（长对象截断，避免把 summary 全量铺进卡片） */
-function shortValue(value: unknown): string {
-  if (value === null || value === undefined) return '—'
-  if (typeof value === 'object') return JSON.stringify(value).slice(0, 60)
-  return String(value)
-}
-
-function fmtSummary(summary: Record<string, any> | null | undefined): string {
-  if (summary === null || summary === undefined || Object.keys(summary).length === 0) return '（无摘要）'
-  const entries = Object.entries(summary).slice(0, 6).map(([k, v]) => `${k}=${shortValue(v)}`)
-  const text = entries.join(' · ')
-  return text.length > 220 ? `${text.slice(0, 220)}…` : text
-}
-
-/** 该任务「最近一次运行」= 最新一条非 config-change 行（后端 last_run 可能是审计行） */
-function latestRealRun(job: OpsJobStatus): OpsRun | null {
-  const rows = [job.last_run, ...job.history].filter((row): row is OpsRun => row !== null)
-  const unique = [...new Map(rows.map((row) => [row.run_id, row])).values()]
-  unique.sort((a, b) => (a.started_at === b.started_at ? b.run_id - a.run_id : a.started_at < b.started_at ? 1 : -1))
-  return unique.find((row) => row.kind !== 'config-change') ?? null
-}
-
-/** 最新一行若是配置变更审计行，单独披露（按 kind 标注，不冒充「最近一次运行」） */
-function auditRunOf(job: OpsJobStatus): OpsRun | null {
-  return job.last_run !== null && job.last_run.kind === 'config-change' ? job.last_run : null
-}
-
-/**
- * 排程文案（add-monthly-batch-scheduling 粒度通用化）：
- * - 月粒度（含 day_of_month）→「每月 N 日 HH:MM（时区）」；
- * - 日/周粒度（既有）→「day_of_week HH:MM（时区）」逐字不变。
- */
-function scheduleText(job: OpsJobStatus): string {
-  const { day_of_week, day_of_month, hour, minute, timezone } = job.schedule
-  const time = `${pad2(hour)}:${pad2(minute)}（${timezone}）`
-  if (day_of_month !== undefined) return `每月 ${day_of_month} 日 ${time}`
-  return `${day_of_week} ${time}`
-}
-
-function lastRunText(run: OpsRun | null): string {
-  if (run === null) return '尚无运行记录'
-  const label = RUN_STATUS_LABEL[run.status] ?? run.status
-  const when = run.finished_at ?? run.started_at
-  if (run.status === 'failed' && run.error) return `${label} · ${when} · ${run.error}`
-  return `${label} · ${when} · ${fmtSummary(run.summary)}`
-}
-
-async function detailText(res: Response): Promise<string> {
-  try {
-    const body = (await res.json()) as { detail?: unknown }
-    return body?.detail === undefined ? `HTTP ${res.status}` : String(body.detail)
-  } catch {
-    return `HTTP ${res.status}`
-  }
-}
-
-/** 手动补跑拒绝文案（409 的两种业务语义各自明说） */
-function runRefusalText(status: number, detail: string): string {
-  if (status === 409 && detail === 'already_running') return '该任务已在运行（手动与定时互斥，未启动第二个实例）'
-  if (status === 409 && detail === 'cohort_disabled') return 'cohort 开关未开启，手动跑批被拒绝（零 LLM 调用）'
-  if (status === 404) return '未知任务'
-  return detail
 }
 
 /* ── 展示用小组件 ── */
@@ -189,13 +139,13 @@ function JobCard(props: {
   return (
     <Card title={<span>{job.label}<span className="ml-2 text-[10px]" style={{ color: 'var(--text-tertiary)' }}>{job.job_id}</span></span>}
       testId={`eval-ops-job-${job.job_id}`}>
-      <KeyValue label="排程" value={scheduleText(job)} />
+      <KeyValue label="排程" value={scheduleText(job.schedule, { includeTimezone: true, includeDayOfWeek: true })} />
       <KeyValue label="下次触发" testId={`eval-ops-next-${job.job_id}`}
         value={job.next_fire_time ?? '—（调度器未运行或未注册）'} />
       <KeyValue label="最近一次运行" testId={`eval-ops-last-run-${job.job_id}`} value={lastRunText(real)} />
       {audit && (
         <KeyValue label="最近配置变更" testId={`eval-ops-job-audit-${job.job_id}`}
-          value={`${KIND_LABEL[audit.kind] ?? audit.kind} · ${audit.finished_at ?? audit.started_at} · ${fmtSummary(audit.summary)}`} />
+          value={`${KIND_LABEL[audit.kind] ?? audit.kind} · ${audit.finished_at ?? audit.started_at} · ${fmtSummary(audit.summary, { maxEntries: 6, maxChars: 220 })}`} />
       )}
       <div className="flex items-center gap-2 pt-1">
         <Button size="sm" variant="outline" data-testid={`eval-ops-run-${job.job_id}`}
@@ -228,7 +178,8 @@ export function EvalOpsPane() {
   // 最近一次操作失败原因（门禁拒绝/校验不过/网络错误）——统一可见横幅，绝不静默
   const [error, setError] = useState<string | null>(null)
 
-  const [runningJob, setRunningJob] = useState<string | null>(null)
+  const [runState, dispatchRun] = useReducer(opsRunReducer, undefined, initialOpsRunState)
+  const runningJob = opsRunPendingJobId(runState)
   const [taskRunning, setTaskRunning] = useState<TaskKind | null>(null)
   const [taskPending, setTaskPending] = useState<TaskKind | null>(null)
   const [taskResult, setTaskResult] = useState<{ kind: TaskKind; run: OpsRun } | null>(null)
@@ -258,34 +209,20 @@ export function EvalOpsPane() {
   /* ── 数据加载 ── */
 
   const loadJobs = useCallback(async (): Promise<OpsJobsResponse | null> => {
-    try {
-      const res = await fetch('/api/v1/ops/jobs')
-      if (!res.ok) return null
-      const data = (await res.json()) as OpsJobsResponse
-      setJobs(data)
-      return data
-    } catch {
-      return null
-    }
+    const data = await fetchOpsJobs()
+    if (data !== null) setJobs(data)
+    return data
   }, [])
 
   const loadPrereg = useCallback(async (): Promise<OpsPreregVersion[] | null> => {
-    try {
-      const res = await fetch('/api/v1/ops/prereg')
-      if (!res.ok) return null
-      const rows = (await res.json()) as OpsPreregVersion[]
-      setPrereg(rows)
-      return rows
-    } catch {
-      return null  // 旁路数据：失败只在预登记页签降级披露，不阻断任务状态
-    }
+    const rows = await fetchOpsPrereg()
+    if (rows !== null) setPrereg(rows)
+    return rows
   }, [])
 
   const loadCaliber = useCallback(async () => {
-    try {
-      const res = await fetch('/api/v1/ops/caliber')
-      if (res.ok) setCaliber((await res.json()) as OpsCaliber)
-    } catch { /* 旁路 */ }
+    const data = await fetchOpsCaliber()
+    if (data !== null) setCaliber(data)
   }, [])
 
   const loadCore = useCallback(async (mode: 'full' | 'refresh' = 'full') => {
@@ -306,14 +243,13 @@ export function EvalOpsPane() {
 
   const loadReports = useCallback(async () => {
     setReportsPhase('loading')
-    try {
-      const res = await fetch('/api/v1/ops/reports')
-      if (!res.ok) throw new Error(String(res.status))
-      setReports((await res.json()) as OpsReportEntry[])
-      setReportsPhase('ready')
-    } catch {
+    const data = await fetchOpsReports()
+    if (data === null) {
       setReportsPhase('error')
+      return
     }
+    setReports(data)
+    setReportsPhase('ready')
   }, [])
 
   // 报告注册表按需加载（首次切到该页签）
@@ -382,18 +318,25 @@ export function EvalOpsPane() {
 
   const runJobNow = async (jobId: string) => {
     setError(null)
-    setRunningJob(jobId)
+    dispatchRun({ type: 'start', jobId })
+    const result = await triggerOpsJobRun(jobId)
+    if (result.kind === 'refused') {
+      setError(`立即运行被拒绝：${runRefusalText(result.status, result.detail)}`)
+      dispatchRun({ type: 'refused', status: result.status, detail: result.detail })
+      return
+    }
+    if (result.kind === 'network_error') {
+      setError('立即运行失败：网络错误')
+      dispatchRun({ type: 'network_error' })
+      return
+    }
+    dispatchRun({ type: 'accepted' })
     try {
-      const res = await fetch(`/api/v1/ops/jobs/${encodeURIComponent(jobId)}/run`, { method: 'POST' })
-      if (!res.ok) {
-        setError(`立即运行被拒绝：${runRefusalText(res.status, await detailText(res))}`)
-        return
-      }
       await pollJobUntilIdle(jobId)
     } catch {
       setError('立即运行失败：网络错误')
     } finally {
-      setRunningJob(null)
+      dispatchRun({ type: 'completed' })
     }
   }
 
@@ -997,7 +940,7 @@ function BacktestResult({ run }: { run: OpsRun }) {
   return (
     <div data-testid="eval-ops-backtest-result" className="rounded-lg p-3 space-y-1"
       style={{ background: 'var(--bg-overlay-l1)', color: 'var(--text-secondary)' }}>
-      <KeyValue label="运行" value={`#${run.run_id} · ${RUN_STATUS_LABEL[run.status] ?? run.status}`} />
+      <KeyValue label="运行" value={`#${run.run_id} · ${runStatusLabel(run.status, 'eval')}`} />
       <KeyValue label="结论" value={String(summary.conclusion ?? '—')} />
       <KeyValue label="定位" value={POSITIONING_LABEL[String(summary.positioning)] ?? String(summary.positioning ?? '—')} />
       <KeyValue label="样本量" value={String(summary.n_sample ?? '—')} />
@@ -1016,7 +959,7 @@ function ProbeResult({ run }: { run: OpsRun }) {
   return (
     <div data-testid="eval-ops-probe-result" className="rounded-lg p-3 space-y-1"
       style={{ background: 'var(--bg-overlay-l1)', color: 'var(--text-secondary)' }}>
-      <KeyValue label="运行" value={`#${run.run_id} · ${RUN_STATUS_LABEL[run.status] ?? run.status}`} />
+      <KeyValue label="运行" value={`#${run.run_id} · ${runStatusLabel(run.status, 'eval')}`} />
       <KeyValue label="读数状态" testId="eval-ops-probe-state"
         value={PROBE_STATE_LABEL[state] ?? (state === '' ? '缺读数' : state)} />
       <KeyValue label="方向命中率" testId="eval-ops-probe-direction"

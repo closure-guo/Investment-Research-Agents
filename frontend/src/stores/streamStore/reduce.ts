@@ -7,13 +7,7 @@ import {
   applyPipelineNodeComplete,
 } from '../../timeline'
 import { buildLayerTree, applyNodeEvent } from '../../pipelineTree'
-
-// 搜索类工具集合（与 App.tsx isSearchTool 保持一致）
-const SEARCH_TOOL_NAMES = new Set<string>(['web_search', 'batch_web_search'])
-
-function isSearchToolName(name: string): boolean {
-  return SEARCH_TOOL_NAMES.has(name)
-}
+import { isSearchTool } from '../../lib/agentEvents'
 
 // ── 消息查找辅助 ──
 
@@ -318,7 +312,7 @@ export function reduce(state: SessionStreamState, event: SSEEvent): SessionStrea
           messages: [...messages, pipelineMsg],
         }
       }
-      if (isSearchToolName(event.name)) {
+      if (isSearchTool(event.name)) {
         // 搜索类工具走 search item，不生成 tool_call
         return state
       }
@@ -326,7 +320,7 @@ export function reduce(state: SessionStreamState, event: SSEEvent): SessionStrea
     }
 
     case 'tool_result': {
-      if (event.name === 'run_deep_analysis' || isSearchToolName(event.name)) {
+      if (event.name === 'run_deep_analysis' || isSearchTool(event.name)) {
         return state
       }
       return { ...state, messages: applyChatEventToLastChat(messages, event) }
