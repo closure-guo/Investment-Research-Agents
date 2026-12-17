@@ -65,7 +65,7 @@ import enum
 import logging
 import math
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -87,7 +87,14 @@ from finance_agent.factors.constraints import (
     PERMUTATION_N,
     TRAIN_FRACTION,
 )
-from finance_agent.factors.dsl import Call, collect_fields, parse, serialize
+from finance_agent.factors.dsl import (
+    Call,
+    DSLParseError,
+    FactorComplexityError,
+    collect_fields,
+    parse,
+    serialize,
+)
 from finance_agent.factors.eval_engine import (
     MarketPanel,
     cross_section_zscore,
@@ -155,6 +162,22 @@ class AdmissionResult:
     status: str
     gates: tuple[GateResult, ...]
     rejected_gate: int | None
+
+    @property
+    def rejection_reason(self) -> str:
+        """拒收原因码（首个未过闸口；未拒收/契约异常 → ``UNKNOWN``）。"""
+        for gate in self.gates:
+            if not gate.passed:
+                return str(gate.reason)
+        return "UNKNOWN"
+
+    @property
+    def rejected_gate_detail(self) -> dict[str, Any]:
+        """拒收闸口判定读数（首个未过闸口 detail；无 → 空 dict）。"""
+        for gate in self.gates:
+            if not gate.passed:
+                return dict(gate.detail)
+        return {}
 
 
 # ── 闸① 可计算性 ───────────────────────────────────────────────────────────
@@ -1114,3 +1137,103 @@ def admit_candidates(
         raise RuntimeError(f"编排缺陷：{missing} 条候选未产出准入结论")
     _record_ledger(candidates, outcomes, source=ledger_source, db_path=db_path)
     return [outcomes[position] for position in range(len(candidates))]
+
+
+def preflight_candidates(
+    candidates: Sequence[dict[str, Any]],
+) -> tuple[list[int], list[dict[str, Any]], dict[int, str]]:
+    """逐条 DSL 预检（候选位置显式携带，单条失败不阻断整批）。
+
+    返回 ``(positions, admissible, failures)``：``positions`` 为可解析候选在输入中的
+    原位置；``admissible`` 与 ``positions`` 同序；``failures`` 为 ``{原位置: 错误原文}``。
+    预检 = 与提案合同同一套 ``parse``（含默认复杂度硬约束）。
+    """
+    positions: list[int] = []
+    admissible: list[dict[str, Any]] = []
+    failures: dict[int, str] = {}
+    for position, candidate in enumerate(candidates):
+        try:
+            parse(str(candidate["expression"]))
+        except (DSLParseError, FactorComplexityError) as exc:
+            failures[position] = f"{type(exc).__name__}: {exc}"
+            continue
+        positions.append(position)
+        admissible.append(candidate)
+    return positions, admissible, failures
+
+
+@dataclass(frozen=True)
+class BatchAdmission:
+    """一批候选的准入结果（``outcomes`` 与输入位置逐位对齐；预检失败为 ``None``）。"""
+
+    outcomes: list[dict[str, Any] | None]
+    results: list[AdmissionResult]
+    positions: list[int]
+    failures: dict[int, str]
+    admitted: int
+    rejected: int
+    errors: int
+
+
+def admit_batch(
+    candidates: Sequence[dict[str, Any]],
+    panel: MarketPanel | None = None,
+    *,
+    seed: int,
+    db_path: str | Path | None = None,
+    ledger_source: str = "unknown",
+    panel_provider: Callable[[], MarketPanel] | None = None,
+) -> BatchAdmission:
+    """批量准入口径唯一编排：预检 → 仅对 admissible 调一次 ``admit_candidates``。
+
+    - 预检失败计入 ``errors``（``outcomes[position] is None``，单条异常不阻断整批）；
+    - 过闸 → ``{"admitted": True, "factor_id": int}``；
+    - 闸口拒收 → ``{"admitted": False, "gate", "reason", "detail"}``；
+    - 同批 admissible 候选**一次**进入 ``admit_candidates``（闸③ BH-FDR 口径）；
+    - ``panel`` 缺省时仅在确实有 admissible 候选时经 ``panel_provider`` 惰性解析。
+    """
+    positions, admissible, failures = preflight_candidates(candidates)
+    outcomes: list[dict[str, Any] | None] = [None] * len(candidates)
+    if not admissible:
+        return BatchAdmission(
+            outcomes=outcomes,
+            results=[],
+            positions=positions,
+            failures=failures,
+            admitted=0,
+            rejected=0,
+            errors=len(failures),
+        )
+    resolved_panel = panel
+    if resolved_panel is None:
+        if panel_provider is None:
+            raise ValueError("admit_batch 需要 panel 或 panel_provider 才能放行准入候选")
+        resolved_panel = panel_provider()
+    results = admit_candidates(
+        admissible,
+        resolved_panel,
+        seed=seed,
+        db_path=db_path,
+        ledger_source=ledger_source,
+    )
+    admitted = 0
+    for position, result in zip(positions, results, strict=True):
+        if result.factor_id is not None:
+            admitted += 1
+            outcomes[position] = {"admitted": True, "factor_id": result.factor_id}
+            continue
+        outcomes[position] = {
+            "admitted": False,
+            "gate": result.rejected_gate,
+            "reason": result.rejection_reason,
+            "detail": result.rejected_gate_detail,
+        }
+    return BatchAdmission(
+        outcomes=outcomes,
+        results=list(results),
+        positions=positions,
+        failures=failures,
+        admitted=admitted,
+        rejected=len(admissible) - admitted,
+        errors=len(failures),
+    )

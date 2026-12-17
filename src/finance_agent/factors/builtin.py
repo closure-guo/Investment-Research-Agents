@@ -45,11 +45,8 @@ from typing import Any
 
 from finance_agent.factors.eval_engine import MarketPanel
 from finance_agent.factors.library import list_factors
-from finance_agent.factors.monthly import (  # noqa: PLC2701 - 原因码口径单一来源（候选 4 迁移）
-    _rejection_reason,
-)
 from finance_agent.factors.panel import load_panel_window as _panel_from_snapshot
-from finance_agent.factors.validate import AdmissionResult, admit_candidates
+from finance_agent.factors.validate import AdmissionResult, admit_batch
 
 # 注册词表（逐字；库内 category/source 列值）
 BUILTIN_CATEGORY = "builtin"
@@ -157,7 +154,10 @@ def register_builtins(
         }
         for item in items
     ]
-    return admit_candidates(candidates, panel, seed=seed, db_path=db_path, ledger_source="builtin")
+    batch = admit_batch(candidates, panel, seed=seed, db_path=db_path, ledger_source="builtin")
+    if batch.errors:
+        raise ValueError(f"builtin 候选 DSL 预检失败: {batch.failures}")
+    return batch.results
 
 
 def missing_builtins(*, db_path: str | Path | None = None) -> list[BuiltinFactor]:
@@ -199,7 +199,7 @@ def run_factor_builtin_register(
         {
             "expression": missing[index].expression,
             "gate": result.rejected_gate,
-            "reason": _rejection_reason(result),
+            "reason": result.rejection_reason,
         }
         for index, result in enumerate(results)
         if result.factor_id is None
