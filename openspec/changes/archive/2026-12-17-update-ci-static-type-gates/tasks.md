@@ -7,5 +7,5 @@
 
 ## 2. 验证
 - [x] 2.1 本地验证：`npx tsc -p tsconfig.json --noEmit` 退出码 0（改前 0 错误、改后仍 0）
-- [ ] 2.2 PR 上 CI 绿（证据：PR 链接与 run 结论）
-- [ ] 2.3 验证报告落 `tests/validation/2026-12-17-update-ci-static-type-gates-validation.md`
+- [x] 2.2 PR 上 CI 绿（证据：PR #664，run 50067725860 lint-and-test pass 14m17s；首轮 vitest 失败为已知 flake screeningPage.test.tsx，重跑绿）
+- [x] 2.3 验证报告落 `tests/validation/2026-12-17-update-ci-static-type-gates-validation.md`
