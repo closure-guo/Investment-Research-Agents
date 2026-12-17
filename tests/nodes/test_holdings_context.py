@@ -143,8 +143,12 @@ class _CapturingGraph:
 
 def _run_graph_streaming_with(req: Any, fake_graph: _CapturingGraph) -> list[str]:
     """在 Langfuse 关闭 + fake graph 下跑完 api._run_graph_streaming（同 tests/test_api_blocked_terminal.py）。"""
+    from finance_agent import session_store
     from finance_agent.api import _run_graph_streaming
 
+    session_id = session_store.create_session(
+        stock_code=req.stock_code, stock_name="贵州茅台", status="running"
+    )
     with (
         patch("finance_agent.langfuse_tracing.get_langfuse", return_value=None),
         patch("finance_agent.langfuse_tracing.get_callback_handler", return_value=None),
@@ -157,6 +161,7 @@ def _run_graph_streaming_with(req: Any, fake_graph: _CapturingGraph) -> list[str
                 req=req,
                 analysis_id="a1",
                 start_time=time.time(),
+                session_id=session_id,
             )
         )
 

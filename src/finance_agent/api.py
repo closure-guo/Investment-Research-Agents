@@ -112,7 +112,6 @@ from finance_agent.screening.store import (  # noqa: E402
 )
 from finance_agent.session_store import (  # noqa: E402
     append_chat,
-    append_session_event,
     clear_all_sessions,
     create_chat_session,
     create_session,
@@ -127,7 +126,6 @@ from finance_agent.session_store import (  # noqa: E402
     list_sessions,
     rename_session,
     session_stats,
-    set_pipeline_anchor,
     update_session_report,
     upsert_chat,
 )
@@ -1135,7 +1133,7 @@ def _run_graph_streaming(
     req: AnalyzeRequest,
     analysis_id: str,
     start_time: float,
-    session_id: str | None = None,
+    session_id: str,
     llm_config: LLMConfig | None = None,
 ) -> Generator[str, None, None]:
     """执行 5 层图分析，流式 yield SSE 事件。
@@ -1144,7 +1142,8 @@ def _run_graph_streaming(
     可作为 ReAct 循环中 run_deep_analysis 工具的执行体。
 
     Args:
-        session_id: 可选外部传入的 session_id。若未提供，内部创建新 session。
+        session_id: 调用方（lifecycle.begin_analysis 或任务内出生）已创建并
+            写入 session_created 的会话 ID（必填；本函数不隐式建会话）。
         llm_config: 请求级 LLM 配置，透传到管线节点的 call_llm_streaming。
     """
     # D4 focus 兜底：意图澄清未收集到 focus 时，从 query 提取关注点关键词
@@ -1173,16 +1172,6 @@ def _run_graph_streaming(
 
     stock_name_display = stock_name or stock_code
 
-    # 若 session_id 为外部传入，说明 session_created 已由调用方发送，避免重复
-    session_created_externally = bool(session_id)
-
-    if not session_id:
-        session_id = create_session(
-            stock_code=stock_code,
-            stock_name=stock_name_display,
-            status="running",
-        )
-
     yield _sse(
         {
             "type": "analysis_start",
@@ -1193,16 +1182,6 @@ def _run_graph_streaming(
             "timestamp": _now(),
         }
     )
-
-    if not session_created_externally:
-        yield _sse(
-            {
-                "type": "session_created",
-                "session_id": session_id,
-                "display_name": f"{stock_name_display} {_now()[-5:]}",
-                "timestamp": _now(),
-            }
-        )
 
     # add-report-revision-view：管线启动时回溯同标的上一份 completed 报告注入 state，
     # 供报告头「距上次报告」增量摘要渲染；None = 首份报告（含 DB 降级）。
@@ -1960,38 +1939,13 @@ async def _start_fast_path_pipeline(
     req: AnalyzeRequest,
     analysis_id: str,
     start_time: float,
-    display_name: str | None,
     llm_config: LLMConfig | None,
 ) -> None:
     """fast path 与 operator 工具共用的管线启动装配。
 
-    只负责写用户消息/锚点/状态、发布 session_created、启动 PipelineRunner；
-    事件经 journal 桥接，SSE 侧零改动。
+    会话启动（chat/锚点/状态/session_created）已由 ``lifecycle.begin_analysis`` 完成；
+    本函数只装配并启动 PipelineRunner，事件经 journal 桥接，SSE 侧零改动。
     """
-    # 追加用户输入到 chat_history
-    await asyncio.to_thread(append_chat, session_id, "user", req.query)
-    # 持久化管线触发锚点：fast path 下 chat_history 仅一条 user，锚点 = 1
-    await asyncio.to_thread(set_pipeline_anchor, session_id)
-    await asyncio.to_thread(
-        lifecycle.update_clarify,
-        session_id,
-        stock_code=stock_code,
-        stock_name=stock_name,
-        status="running",
-    )
-    # session_created 同步写入 journal（恢复端点重放的事实源；
-    # 在线客户端经 subscribe 重放收到，无需单独直发）。
-    # 同步写避免 await 点：确保 PipelineRunner.start 在客户端断开前执行，
-    # 且 session_created 先于管线事件入 journal（重放顺序正确）
-    append_session_event(
-        session_id,
-        {
-            "type": "session_created",
-            "session_id": session_id,
-            "display_name": display_name,
-            "timestamp": _now(),
-        },
-    )
     # 管线后台执行：事件经 PipelineRunner._run 的 publish 桥接到 journal，
     # 客户端断开不中断管线，终态由 _run 的 finally 发布
     loop = asyncio.get_running_loop()
@@ -2033,14 +1987,6 @@ async def start_analysis_session_for_operator(
     symbol = (stock_code or "").strip()
     name = (stock_name or "").strip()
     display_name = f"{name or symbol} 深度分析"
-    session_id = await asyncio.to_thread(
-        create_session,
-        stock_code="",
-        stock_name="",
-        display_name=display_name,
-        status="clarifying",
-        session_type="analysis",
-    )
     analysis_id = str(uuid.uuid4())[:8]
     start_time = time.time()
     req = AnalyzeRequest(
@@ -2049,7 +1995,15 @@ async def start_analysis_session_for_operator(
         stock_name=name or None,
         api_key=api_key,
     )
+    session_id: str | None = None
     try:
+        session_id = await asyncio.to_thread(
+            lifecycle.begin_analysis,
+            display_name=display_name,
+            user_message=req.query,
+            stock_code=symbol,
+            stock_name=name,
+        )
         await _start_fast_path_pipeline(
             session_id=session_id,
             stock_code=symbol,
@@ -2057,16 +2011,16 @@ async def start_analysis_session_for_operator(
             req=req,
             analysis_id=analysis_id,
             start_time=start_time,
-            display_name=display_name,
             llm_config=llm_config,
         )
     except Exception as exc:
         # 派单失败不留「clarifying/running 但无管线」的僵尸会话
-        await asyncio.to_thread(
-            lifecycle.mark_failed,
-            session_id,
-            failure_reason=f"operator dispatch failed: {type(exc).__name__}: {exc}",
-        )
+        if session_id:
+            await asyncio.to_thread(
+                lifecycle.mark_failed,
+                session_id,
+                failure_reason=f"operator dispatch failed: {type(exc).__name__}: {exc}",
+            )
         raise
     return {
         "session_id": session_id,
@@ -2096,31 +2050,42 @@ async def analyze(req: AnalyzeRequest):
     # 请求级 LLM 配置（LLMConfigRequest → LLMConfig），None 时回退环境变量
     llm_config = _to_llm_config(req.llm_config)
 
+    stock_code = req.stock_code.strip()
+    stock_name = req.stock_name or ""
+
     # ── Session 生命周期：从首次输入开始 ──
     session_id = req.session_id
     display_name: str | None = None
+    is_fast_path = bool(stock_code and not req.session_id)
     if session_id:
         session = await asyncio.to_thread(get_session, session_id)
         if not session:
             return _sse_error_response("Session not found")
     else:
         display_name = req.query.strip()[:30] or "深度分析"
-        session_id = await asyncio.to_thread(
-            create_session,
-            stock_code="",
-            stock_name="",
-            display_name=display_name,
-            status="clarifying",
-            session_type="analysis",
-        )
-
-    stock_code = req.stock_code.strip()
-    stock_name = req.stock_name or ""
+        if is_fast_path:
+            session_id = await asyncio.to_thread(
+                lifecycle.begin_analysis,
+                display_name=display_name,
+                user_message=req.query,
+                stock_code=stock_code,
+                stock_name=stock_name,
+            )
+        else:
+            # ReAct 新会话：任务内发布 session_created（afterSeq 时序契约不变）
+            session_id = await asyncio.to_thread(
+                create_session,  # session-lifecycle-exempt: ReAct task-managed birth
+                stock_code="",
+                stock_name="",
+                display_name=display_name,
+                status="clarifying",
+                session_type="analysis",
+            )
 
     # ── Fast path: stock_code 已知，直接走管线 ──
     # 新会话（未传 session_id）且已解析出股票代码时走 fast path；
     # 追问/复用旧会话时走 ReAct 路径
-    if stock_code and not req.session_id:
+    if is_fast_path:
         await _start_fast_path_pipeline(
             session_id=session_id,
             stock_code=stock_code,
@@ -2128,7 +2093,6 @@ async def analyze(req: AnalyzeRequest):
             req=req,
             analysis_id=analysis_id,
             start_time=start_time,
-            display_name=display_name,
             llm_config=llm_config,
         )
 
@@ -3972,10 +3936,9 @@ async def screening_analyze() -> Any:
 
     - 入队前**以最新可得快照状态重校验**（spec「信号时效性校验」）：停牌/一字
       涨跌停/新事件标的不入队（``removed`` 返回 + 审计落库），其余标的照常；
-    - 每个标的经 ``create_session`` + ``append_chat`` + ``set_pipeline_anchor`` +
-      ``lifecycle.update_clarify``（与 ``/api/analyze`` 新会话路径同款）建独立
-      session 并入队；**补位者才真正启动**（``PipelineRunner.start`` 由队列的
-      starter 在空位时调用——并发上限约束真实在跑的分析数，事件仍经既有
+    - 每个标的经 ``lifecycle.begin_analysis``（与 ``/api/analyze`` 新会话 fast path
+      同款单一实现）建独立 session 并入队；**补位者才真正启动**（``PipelineRunner.start``
+      由队列的 starter 在空位时调用——并发上限约束真实在跑的分析数，事件仍经既有
       journal/subscribe SSE 通道，本端点不改流式纪律）；
     - 池空 → 409 显式错误（不静默返回空队列）；
     - 返回 ``{started: [running...], queued: [queued...], removed: [校验移除...]}``；
@@ -4106,9 +4069,9 @@ async def events_watchlist(source: str | None = None) -> dict[str, Any]:
 async def events_watchlist_analyze(item_id: int) -> Any:
     """发起深度分析（复用既有筛选队列，`source=event` 语义）：
 
-    - 建会话段与 ``/api/screening/analyze`` **逐字同款**（create_session +
-      append_chat + set_pipeline_anchor + lifecycle.update_clarify +
-      append_session_event + ``queue.enqueue``）——复用 ``_get_analyze_queue()``
+    - 建会话段与 ``/api/screening/analyze`` 共用 ``lifecycle.begin_analysis``
+      （create_session→append_chat→set_pipeline_anchor→clarify→running→
+      session_created，source="event"）+ ``queue.enqueue``——复用 ``_get_analyze_queue()``
       单例，同并发上限，MUST NOT 另建分析/并发通道；
     - 重复点击（条已有 ``session_id``）→ 幂等返回既有状态（``already_started=true``），
       MUST NOT 重复入队；
@@ -4141,31 +4104,11 @@ async def events_watchlist_analyze(item_id: int) -> Any:
     symbol = str(item.get("code") or "")
     display_name = f"{symbol} 事件分析"
     session_id = await asyncio.to_thread(
-        create_session,
-        stock_code="",
-        stock_name="",
+        lifecycle.begin_analysis,
         display_name=display_name,
-        status="clarifying",
-        session_type="analysis",
-    )
-    await asyncio.to_thread(append_chat, session_id, "user", f"对 {symbol} 进行深度分析")
-    await asyncio.to_thread(set_pipeline_anchor, session_id)
-    await asyncio.to_thread(
-        lifecycle.update_clarify,
-        session_id,
+        user_message=f"对 {symbol} 进行深度分析",
         stock_code=symbol,
-        stock_name="",
-        status="running",
-    )
-    append_session_event(
-        session_id,
-        {
-            "type": "session_created",
-            "session_id": session_id,
-            "display_name": display_name,
-            "source": "event",  # 来源标记（spec：事件线发起复用既有队列，标记 event）
-            "timestamp": _now(),
-        },
+        source="event",
     )
     queue.enqueue(symbol, session_id)
     await asyncio.to_thread(mark_watchlist_analyzing, item_id, session_id=session_id)

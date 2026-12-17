@@ -653,6 +653,7 @@ def _make_run_deep_analysis(
             apply_node_event,
             build_layer_tree,
         )
+        from finance_agent.sessions import lifecycle as _lifecycle
         from finance_agent.stream_registry import registry
         from finance_agent.timeline_builder import (
             NodeTimelineAccumulator,
@@ -733,7 +734,7 @@ def _make_run_deep_analysis(
         if _track_snapshot:
             # _track_snapshot = bool(session_id)，类型收窄供 mypy
             assert session_id is not None  # noqa: S101
-            _session_store.update_session_status(session_id, "running")
+            _lifecycle.mark_running(session_id)
             # 持久化管线触发锚点：ReAct 路径下锚点 = chat_history 中
             # 最后一条 user 消息索引 + 1，供前端历史重建定位报告插入位置
             _session_store.set_pipeline_anchor(session_id)
@@ -1095,9 +1096,7 @@ def _make_run_deep_analysis(
                 # "管线执行超时"），机器可读标志 pipeline_stalled 供摘要 LLM 区分。
                 graph_cancel.set()
                 if _track_snapshot and session_id:
-                    _session_store.update_session_status(
-                        session_id, "failed", failure_reason=str(_stall_exc)
-                    )
+                    _lifecycle.mark_failed(session_id, failure_reason=str(_stall_exc))
                 await _put_event(
                     StreamEvent.progress(
                         content=f"分析失败：{_stall_exc}",
@@ -1125,9 +1124,8 @@ def _make_run_deep_analysis(
                 # 管线全局超时：置 failed + failure_reason，并协作式终止生产端线程
                 graph_cancel.set()
                 if _track_snapshot:
-                    _session_store.update_session_status(
-                        session_id or "", "failed", failure_reason="管线执行超时"
-                    )
+                    assert session_id is not None  # noqa: S101
+                    _lifecycle.mark_failed(session_id, failure_reason="管线执行超时")
                 await _put_event(
                     StreamEvent.progress(
                         content="分析失败：管线执行超时",
@@ -1161,10 +1159,10 @@ def _make_run_deep_analysis(
                 graph_cancel.set()
                 _failure = failure_reason_text(e, context="深度分析管线/LLM 流")
                 if _track_snapshot:
+                    assert session_id is not None  # noqa: S101
                     await asyncio.to_thread(
-                        _session_store.update_session_status,
-                        session_id or "",
-                        "failed",
+                        _lifecycle.mark_failed,
+                        session_id,
                         failure_reason=_failure,
                     )
                 # 下发错误事件，使 SSE 转发层能感知异常（不 re-raise，仅通知）
@@ -1218,9 +1216,8 @@ def _make_run_deep_analysis(
                         # _track_snapshot = bool(session_id)，类型收窄供 mypy（同工具入口先例）
                         assert session_id is not None  # noqa: S101
                         await asyncio.to_thread(
-                            _session_store.update_session_status,
+                            _lifecycle.mark_failed,
                             session_id,
-                            "failed",
                             failure_reason=reason,
                         )
                     _blocked_note = f"深度分析未产出报告，会话已标记为失败：{reason}"

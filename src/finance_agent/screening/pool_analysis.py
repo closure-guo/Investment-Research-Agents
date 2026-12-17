@@ -35,14 +35,8 @@ from typing import Any
 
 from finance_agent.screening.freshness import screening_freshness_removals
 from finance_agent.screening.pipeline import latest_successful_pool, read_snapshot_calendar
-from finance_agent.session_store import (
-    append_chat,
-    append_session_event,
-    create_session,
-    get_session,
-    set_pipeline_anchor,
-    update_session_for_clarify,
-)
+from finance_agent.session_store import get_session
+from finance_agent.sessions import lifecycle
 
 logger = logging.getLogger("finance_agent.screening.pool_analysis")
 
@@ -185,35 +179,6 @@ def list_pool_analysis_runs(
     with _connect(db_path) as conn:
         rows = conn.execute(sql, tuple(params)).fetchall()
     return [dict(row) for row in rows]
-
-
-def create_analysis_session(symbol: str, *, display_name: str, source: str | None = None) -> str:
-    """创建独立分析会话（序列与人工端点一致；source 仅自动批次写入）。"""
-    session_id = create_session(
-        stock_code="",
-        stock_name="",
-        display_name=display_name,
-        status="clarifying",
-        session_type="analysis",
-    )
-    append_chat(session_id, "user", f"对 {symbol} 进行深度分析")
-    set_pipeline_anchor(session_id)
-    update_session_for_clarify(
-        session_id,
-        stock_code=symbol,
-        stock_name="",
-        status="running",
-    )
-    event: dict[str, Any] = {
-        "type": "session_created",
-        "session_id": session_id,
-        "display_name": display_name,
-        "timestamp": _now(),
-    }
-    if source:
-        event["source"] = source
-    append_session_event(session_id, event)
-    return session_id
 
 
 def _resolve_max_symbols(max_symbols: int | None) -> int:
@@ -737,9 +702,10 @@ def prepare_pool_analysis_batch(
             else:
                 display_name = f"{symbol} {display_suffix}"
             try:
-                session_id = create_analysis_session(
-                    symbol,
+                session_id = lifecycle.begin_analysis(
                     display_name=display_name,
+                    user_message=f"对 {symbol} 进行深度分析",
+                    stock_code=symbol,
                     source=source,
                 )
             except Exception as exc:  # noqa: BLE001 -- 单标的会话失败不阻断整批

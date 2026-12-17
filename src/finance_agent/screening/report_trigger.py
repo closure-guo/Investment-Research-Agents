@@ -19,7 +19,8 @@ from typing import Any, cast
 from finance_agent.data import research_reports_store as rr_store
 from finance_agent.screening.freshness import screening_freshness_removals
 from finance_agent.screening.pipeline import latest_successful_pool
-from finance_agent.screening.pool_analysis import create_analysis_session, init_pool_analysis_runs
+from finance_agent.screening.pool_analysis import init_pool_analysis_runs
+from finance_agent.sessions import lifecycle
 
 logger = logging.getLogger("finance_agent.screening.report_trigger")
 
@@ -403,9 +404,10 @@ def prepare_report_analysis_batch(
                 continue
             if not session_id:
                 try:
-                    session_id = create_analysis_session(
-                        symbol,
+                    session_id = lifecycle.begin_analysis(
                         display_name=f"{symbol} 研报触发分析",
+                        user_message=f"对 {symbol} 进行深度分析",
+                        stock_code=symbol,
                         source="report_trigger",
                     )
                 except Exception as exc:  # noqa: BLE001 - 单标的失败不阻断整批

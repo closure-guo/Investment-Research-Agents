@@ -9,7 +9,7 @@ journal——移除本路由后深度模式与现有 /api/chat 通道零影响�
 - Langfuse react_loop span 等价保留（ADR-0015）；
 - 落库等价 _ChatCollector：user 消息任务内 append_chat，assistant 以 AG-UI 事件
   累积（TEXT_MESSAGE_CONTENT → response 等），运行中每 10s 增量 upsert，
-  终态（RUN_FINISHED/RUN_ERROR）先落库再下发 + update_session_status
+  终态（RUN_FINISHED/RUN_ERROR）先落库再下发 + lifecycle 状态流转
   （completed/failed/interrupted）；
 - 客户端断开（abortRun/关页）→ CancelledError → 中断落库。
 
@@ -52,6 +52,7 @@ from pydantic.alias_generators import to_camel
 from finance_agent import session_store
 from finance_agent.agui.translator import translate_to_agui
 from finance_agent.llm.config import LLMConfig
+from finance_agent.sessions import lifecycle
 from finance_agent.timeline_builder import close_last_thinking, summarize_tool_args
 
 _logger = logging.getLogger("finance_agent.agui.endpoint")
@@ -279,7 +280,7 @@ def _schedule_interrupted_persist(thread_id: str, collector: _AguiCollector) -> 
         with contextlib.suppress(Exception):
             await asyncio.to_thread(_persist_interrupted, thread_id, collector)
         with contextlib.suppress(Exception):
-            await asyncio.to_thread(session_store.update_session_status, thread_id, "interrupted")
+            await asyncio.to_thread(lifecycle.mark_interrupted, thread_id)
 
     # 事件循环已关闭（进程退出路径）时无法调度：尽力而为
     with contextlib.suppress(RuntimeError):
@@ -305,7 +306,7 @@ async def _agui_run_stream(
     try:
         # user 消息任务内落库（调研 §3.1：409/single-flight 语义不适用于本通道）
         await asyncio.to_thread(session_store.append_chat, thread_id, "user", user_message)
-        await asyncio.to_thread(session_store.update_session_status, thread_id, "running")
+        await asyncio.to_thread(lifecycle.mark_running, thread_id)
 
         agent = build_agent(
             mode="quick",
@@ -361,9 +362,7 @@ async def _agui_run_stream(
                     # 终态先落库再下发：客户端收到 RUN_FINISHED 的瞬间读
                     # session_store 必须已见到 assistant 全文（审查修复）
                     await asyncio.to_thread(_upsert_assistant_chat, thread_id, collector)
-                    await asyncio.to_thread(
-                        session_store.update_session_status, thread_id, "completed"
-                    )
+                    await asyncio.to_thread(lifecycle.mark_complete, thread_id)
                     # add-user-feedback:把本次运行的 Langfuse trace 关联到 session
                     # (反馈端点按 session 解析最近一次运行的 trace 落 score)
                     _trace_id = getattr(react_obs, "trace_id", None)
@@ -376,9 +375,8 @@ async def _agui_run_stream(
                     # 终态先落库再下发：部分内容落库 + failed（不落库成功回复）
                     await asyncio.to_thread(_upsert_assistant_chat, thread_id, collector)
                     await asyncio.to_thread(
-                        session_store.update_session_status,
+                        lifecycle.mark_failed,
                         thread_id,
-                        "failed",
                         failure_reason=collector.error_message or "agent error",
                     )
                     terminal_persisted = True
@@ -413,14 +411,13 @@ async def _agui_run_stream(
             if collector.saw_error:
                 await asyncio.to_thread(_upsert_assistant_chat, thread_id, collector)
                 await asyncio.to_thread(
-                    session_store.update_session_status,
+                    lifecycle.mark_failed,
                     thread_id,
-                    "failed",
                     failure_reason=collector.error_message or "agent error",
                 )
             else:
                 await asyncio.to_thread(_upsert_assistant_chat, thread_id, collector)
-                await asyncio.to_thread(session_store.update_session_status, thread_id, "completed")
+                await asyncio.to_thread(lifecycle.mark_complete, thread_id)
             terminal_persisted = True
     except asyncio.CancelledError:
         # 客户端断开/取消：中断落库 + interrupted（RunAgent abortRun 语义）。
@@ -436,9 +433,8 @@ async def _agui_run_stream(
         collector.error_message = f"{type(exc).__name__}: {exc}"
         await asyncio.to_thread(_upsert_assistant_chat, thread_id, collector)
         await asyncio.to_thread(
-            session_store.update_session_status,
+            lifecycle.mark_failed,
             thread_id,
-            "failed",
             failure_reason=collector.error_message,
         )
         terminal_persisted = True

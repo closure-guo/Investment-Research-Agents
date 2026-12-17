@@ -23,6 +23,7 @@ from typing import Any, cast
 
 from finance_agent import pipeline_watchdog, session_store
 from finance_agent.failure_text import failure_reason_text
+from finance_agent.sessions import lifecycle
 from finance_agent.stream_registry import registry as stream_registry
 from finance_agent.timeline_builder import (
     NodeTimelineAccumulator,
@@ -383,7 +384,7 @@ class PipelineRunner:
             stalled_for, state.last_event_type, state.last_node
         )
         pipeline_watchdog.mark_stalled(session_id)
-        session_store.update_session_status(session_id, "failed", failure_reason=reason)
+        lifecycle.mark_failed(session_id, failure_reason=reason)
         logger.warning("管线停滞判死 session=%s %s", session_id, reason)
         if state.loop is not None:
             try:
@@ -529,9 +530,7 @@ class PipelineRunner:
                 # 总墙钟检查（总预算语义不变；停滞由独立看门狗线程 _watch_stall 负责
                 # ——阻塞读期间本循环不可达，循环内检查只能覆盖「有事件流动」场景）
                 if time.time() - start_time > pipeline_timeout:
-                    session_store.update_session_status(
-                        session_id, "failed", failure_reason="管线执行超时"
-                    )
+                    lifecycle.mark_failed(session_id, failure_reason="管线执行超时")
                     if loop is not None:
                         _flush_pending()
                         _publish_terminal(
@@ -634,7 +633,7 @@ class PipelineRunner:
         except Exception as e:
             logger.exception("后台管线执行异常 session=%s", session_id)
             reason = failure_reason_text(e, context="管线事件源或事件处理")
-            session_store.update_session_status(session_id, "failed", failure_reason=reason)
+            lifecycle.mark_failed(session_id, failure_reason=reason)
             if loop is not None:
                 _flush_pending()
                 _publish_terminal(
