@@ -24,19 +24,19 @@ state 注记 ``kline_as_of`` 供下游可见。
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Sequence
-from datetime import date, datetime, time
+from datetime import date, datetime
 from typing import Any
-from zoneinfo import ZoneInfo
+
+from finance_agent.data import market_clock
 
 logger = logging.getLogger(__name__)
 
-_BEIJING_TZ = ZoneInfo("Asia/Shanghai")
+_BEIJING_TZ = market_clock.BEIJING_TZ
 
 #: 收盘后多久仍缺当日 bar 才判软陈旧——A 股 15:00 收盘，数据源推 bar 有分钟级延迟
-CLOSE_BUFFER = time(15, 10)
+CLOSE_BUFFER = market_clock.KLINE_POLICY.close_buffer
 
 
 class KlineStaleError(RuntimeError):
@@ -44,8 +44,8 @@ class KlineStaleError(RuntimeError):
 
 
 def now_beijing() -> datetime:
-    """当前北京时间（测试经 monkeypatch 注入固定时刻）。"""
-    return datetime.now(_BEIJING_TZ)
+    """当前北京时间（薄委托 ``market_clock.beijing_now``；测试 monkeypatch 保留）。"""
+    return market_clock.beijing_now()
 
 
 def classify_kline_freshness(
@@ -99,32 +99,9 @@ def extract_last_bar_date(frame: Any) -> str | None:
 
 
 def load_trade_calendar_days() -> list[str]:
-    """快照 meta ``trade_calendar`` 的容错读取（口径同 screening 容错版）。
+    """快照 meta ``trade_calendar`` 的容错读取（薄委托 ``market_clock`` or-empty 版）。
 
     缺失/不可解析/库不可达 → ``[]``（无法判断新鲜度时守卫不告警、不阻断——
     缺历猜测比不判断更危险）。
     """
-    from finance_agent.data.snapshot import get_all_meta  # 局部导入：避免数据层互引
-
-    try:
-        raw = get_all_meta().get("trade_calendar")
-    except Exception:  # noqa: BLE001 - 日历只作守卫输入，任何读取失败都降级为空
-        return []
-    if not raw:
-        return []
-    try:
-        decoded = json.loads(raw)
-    except ValueError:
-        return []
-    if not isinstance(decoded, list):
-        return []
-    days: list[str] = []
-    for entry in decoded:
-        text = str(entry)
-        try:
-            parsed = date.fromisoformat(text)
-        except ValueError:
-            continue
-        if parsed.isoformat() == text:
-            days.append(text)
-    return sorted(set(days))
+    return market_clock.load_trade_calendar_or_empty()

@@ -29,17 +29,16 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from finance_agent.data import market_clock
 from finance_agent.data.snapshot import (
     SnapshotNotFreshError,
     count_delisted_masters,
-    get_all_meta,
     latest_snapshot_date,
     read_universe,
 )
@@ -134,41 +133,13 @@ def _canonical_date(value: str, field_name: str) -> str:
 
 
 def _parse_calendar_entries(raw: str | None) -> list[str]:
-    """``trade_calendar`` 原始值 → 规范 ``YYYY-MM-DD`` 升序去重列表。
-
-    缺失/空/坏 JSON/非数组 → ``[]``；数组内不可解析项跳过（与 filters 日历消费
-    同纪律）。严格版（日批）与容错版（时效性校验）共用本解析。
-    """
-    days: list[str] = []
-    if raw:
-        try:
-            decoded = json.loads(raw)
-        except ValueError:
-            return []
-        if isinstance(decoded, list):
-            for entry in decoded:
-                text = str(entry)
-                try:
-                    parsed = date.fromisoformat(text)
-                except ValueError:
-                    continue
-                if parsed.isoformat() == text:
-                    days.append(text)
-    return sorted(set(days))
+    """``trade_calendar`` 原始值 → 规范 ``YYYY-MM-DD`` 升序去重列表（委托公共解析）。"""
+    return market_clock.parse_trade_calendar(raw)
 
 
 def _read_trade_calendar(snapshot_db_path: str | Path | None) -> list[str]:
-    """快照 meta ``trade_calendar``（JSON 数组）→ 规范交易日升序列表（严格版）。
-
-    缺失/不可解析/非数组/无有效日期项 → ``ValueError``（fail loud：L1 上市天数与
-    事件时效判定都依赖交易日轴，缺历不猜）。
-    """
-    days = _parse_calendar_entries(get_all_meta(snapshot_db_path).get("trade_calendar"))
-    if not days:
-        raise ValueError(
-            "快照 meta 缺 trade_calendar（交易日历）：拒绝在没有交易日轴的情况下跑日批"
-        )
-    return days
+    """快照 meta ``trade_calendar`` 严格版（委托 ``load_trade_calendar_strict``）。"""
+    return market_clock.load_trade_calendar_strict(snapshot_db_path)
 
 
 def read_snapshot_calendar(snapshot_db_path: str | Path | None = None) -> list[str] | None:
@@ -178,7 +149,7 @@ def read_snapshot_calendar(snapshot_db_path: str | Path | None = None) -> list[s
     ``None``——调用方的时效性校验在无日历时把「新事件」下界退化为当日（保守下限
     不猜，见 ``_recent_event_bound``），不因缺历拒绝整次分析。
     """
-    return _parse_calendar_entries(get_all_meta(snapshot_db_path).get("trade_calendar")) or None
+    return market_clock.load_trade_calendar_tolerant(snapshot_db_path)
 
 
 def _build_default_panel(

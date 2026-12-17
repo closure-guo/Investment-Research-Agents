@@ -37,11 +37,11 @@ import json
 import logging
 import os
 import time
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from finance_agent.data import market_clock
 from finance_agent.data.akshare_client import AKShareClient
 from finance_agent.data.snapshot import (
     SnapshotError,
@@ -61,7 +61,6 @@ from finance_agent.data.snapshot import (
 
 logger = logging.getLogger(__name__)
 
-_BEIJING_TZ = ZoneInfo("Asia/Shanghai")
 
 # 成功路径一次删清的失败标记键（D5 靠 last_error_date 判定当日告警）
 _ERROR_META_KEYS: tuple[str, ...] = ("last_error", "last_error_date")
@@ -199,7 +198,7 @@ def run_market_snapshot_batch(
     """
     explicit_date = trade_date is not None
     if trade_date is None:
-        trade_date = datetime.now(_BEIJING_TZ).date().isoformat()
+        trade_date = market_clock.beijing_now().date().isoformat()
     else:
         # 与读取路径同一严格解析器：非规范日期会让日历比对/落库静默错位
         trade_date = _parse_date_param(trade_date, param="trade_date").isoformat()
@@ -309,7 +308,7 @@ def run_market_snapshot_batch(
 
         meta = {
             "last_success_date": trade_date,
-            "last_attempt_at": datetime.now(_BEIJING_TZ).isoformat(),
+            "last_attempt_at": market_clock.beijing_now().isoformat(),
         }
         if calendar is not None:
             meta["trade_calendar"] = json.dumps(calendar)
@@ -335,8 +334,8 @@ def run_market_snapshot_batch(
             set_meta_many(
                 {
                     "last_error": f"{type(exc).__name__}: {exc}",
-                    "last_error_date": datetime.now(_BEIJING_TZ).date().isoformat(),
-                    "last_attempt_at": datetime.now(_BEIJING_TZ).isoformat(),
+                    "last_error_date": market_clock.beijing_now().date().isoformat(),
+                    "last_attempt_at": market_clock.beijing_now().isoformat(),
                 },
                 db_path=db_path,
             )
