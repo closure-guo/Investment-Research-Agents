@@ -431,28 +431,13 @@ _pipeline_executor = concurrent.futures.ThreadPoolExecutor(
 def _persist_agent_usage(session_id: str | None, agent: object) -> None:
     """把 ReAct Agent 本次运行累计的 provider usage 落库到会话（quick/chat 路径）。
 
-    quick 模式经 AG-UI 通道，LLM 调用不经过管线节点，``usage_collector``
-    收不到；Agent 在 ``_record_usage`` 里累计，收尾时由调用方写库。
-    ``usage_calls == 0``（stub / provider 未返回）时不写，避免「0 已记账」假象。
-    旁路：落库失败只记 WARNING，不阻断会话收尾。
+    quick 模式经 AG-UI 通道，LLM 调用不经过管线节点，``usage_scope`` 收不到；
+    Agent 在 ``UsageMeter`` 中累计，收尾时经公共 ``flush_session_usage`` 写库
+    （``calls == 0`` 不写，失败只 WARN 不阻断会话收尾）。
     """
-    if not session_id:
-        return
-    calls = int(getattr(agent, "usage_calls", 0) or 0)
-    if calls == 0:
-        return
-    from finance_agent import session_store as _session_store
+    from finance_agent.usage_accounting import flush_session_usage
 
-    try:
-        _session_store.update_session_usage(
-            session_id,
-            prompt=int(getattr(agent, "usage_prompt_tokens", 0) or 0),
-            completion=int(getattr(agent, "usage_completion_tokens", 0) or 0),
-            total=int(getattr(agent, "usage_total_tokens", 0) or 0),
-            context_peak=int(getattr(agent, "usage_max_prompt_tokens", 0) or 0),
-        )
-    except Exception:  # noqa: BLE001 -- 旁路铁律：记账失败不得影响会话收尾
-        logger.warning("Agent 用量落库失败(不阻断): session=%s", session_id, exc_info=True)
+    flush_session_usage(session_id, agent)
 
 
 def _persist_decision_from_tool(
@@ -760,7 +745,7 @@ def _make_run_deep_analysis(
             # usage_collector 基于 contextvar：必须在真正执行 LLM 调用的本线程内
             # 激活，async 调用方的 with 不会传播进 executor 线程（design D2）。
             from finance_agent.nodes._llm_utils import usage_collector
-            from finance_agent.usage_accounting import persist_session_usage
+            from finance_agent.usage_accounting import flush_session_usage
 
             gen = _stream_graph(initial_state, session_id=session_id)
             with usage_collector() as _usage_acc:
@@ -775,7 +760,7 @@ def _make_run_deep_analysis(
                     with contextlib.suppress(BaseException):
                         gen.close()  # GeneratorExit 传播关闭底层 graph.stream，阻断后续节点
                     # 记账规则（calls==0 不写库）与 api 快路径共用同一实现
-                    persist_session_usage(session_id, _usage_acc)
+                    flush_session_usage(session_id, _usage_acc)
                     # 先置位图完成信号再投哨兵：保证消费者看到 graph_done 后哨兵
                     # 必然到达（排空 get() 无需超时的正确性前提）。注意 graph_done
                     # 只证明生产者发完流——chunk_queue 中可能仍缓冲未消费 chunk

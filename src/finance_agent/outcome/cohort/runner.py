@@ -9,7 +9,7 @@
 是**外部**用 ``loop.run_in_executor`` / 裸 ``threading.Thread`` 起线程执行**整个
 生成器**（不复制 context → ``_usage_acc.get()`` 返回 None → **静默** 0 calls /
 0 tokens）。**runner 因此必须直接同线程迭代生成器**：
-``with usage_collector() as acc: for chunk in runner(...)``，不得把整个生成器交给
+``with usage_scope() as acc: for chunk in runner(...)``，不得把整个生成器交给
 executor / 另起线程（详见 ``nodes._llm_utils.usage_collector`` docstring）。
 
 **usage 真值非估算（硬约束）**：``acc.calls > 0 and acc.total_tokens == 0``
@@ -62,13 +62,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from finance_agent.nodes._llm_utils import UsageAccumulator, usage_collector
 from finance_agent.outcome.cohort.model import (
     init_cohort_runs,
     insert_cohort_run,
     list_cohort_runs,
 )
 from finance_agent.outcome.cohort.universe import Constituent, load_universe
+from finance_agent.usage_accounting import UsageMeter, usage_scope
 
 logger = logging.getLogger(__name__)
 
@@ -367,7 +367,7 @@ def _run_one(
     from finance_agent.api import AnalyzeRequest, _run_graph_streaming
 
     trigger = datetime.now().isoformat()
-    acc: UsageAccumulator | None = None
+    acc: UsageMeter | None = None
     session_id: str | None = None
     report_ready = False
     error_event: dict[str, Any] | None = None
@@ -384,7 +384,7 @@ def _run_one(
 
         # 硬约束：直接同线程迭代（不经 executor/裸 Thread——那些不复制 contextvar，
         # _usage_acc.get() 返回 None → 静默 0；fan-out 内部经 copy_context 传播可正常汇入）
-        with usage_collector() as acc:
+        with usage_scope() as acc:
             for chunk in runner(
                 constituent.ticker,
                 constituent.name,
@@ -453,7 +453,7 @@ def _log_no_report_ready(ticker: str, error_event: dict[str, Any] | None) -> Non
     )
 
 
-def _usage_fields(acc: UsageAccumulator, ticker: str) -> dict[str, Any]:
+def _usage_fields(acc: UsageMeter, ticker: str) -> dict[str, Any]:
     """usage 记账契约：真值缺失（无调用 / provider 未回计数）→ NULL + WARN，不记 0。"""
     if acc.calls == 0:
         logger.warning(
