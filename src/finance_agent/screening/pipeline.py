@@ -36,8 +36,6 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from finance_agent.data.snapshot import (
     SnapshotNotFreshError,
     count_delisted_masters,
@@ -46,13 +44,12 @@ from finance_agent.data.snapshot import (
     read_universe,
 )
 from finance_agent.factors import constraints as factor_constraints
+from finance_agent.factors import panel as factors_panel
 from finance_agent.factors.dsl import collect_fields, parse
 from finance_agent.factors.eval_engine import (
     OPTIONAL_PANEL_FIELDS,
     MarketPanel,
-    build_panel_from_rows,
 )
-from finance_agent.factors.eval_engine import PANEL_FIELDS as _PANEL_FIELDS
 from finance_agent.factors.library import list_active_factors
 from finance_agent.screening import constraints, rules_config
 from finance_agent.screening.candidate_llm import (
@@ -187,39 +184,14 @@ def read_snapshot_calendar(snapshot_db_path: str | Path | None = None) -> list[s
 def _build_default_panel(
     as_of: str, calendar: Sequence[str], snapshot_db_path: str | Path | None
 ) -> MarketPanel:
-    """缺省面板：快照库最近 ``DEFAULT_PANEL_LOOKBACK_DAYS`` 个交易日逐日读取拼装。
-
-    extend-factor-library-coverage：逐日 chunk 携带的可选参考字段（``float_cap`` /
-    ``turnover`` / ``listed_days``）与 ``groups``（行业标签）一并拼装——不拼会在
-    选股面板上静默丢掉参考字段（闸①拒收与 L2 缺口披露都会失真）。
-    """
+    """缺省面板：按交易日历截最近 ``DEFAULT_PANEL_LOOKBACK_DAYS`` 日，
+    经公共 ``factors.panel.load_panel(dates=)`` 一次加载（含 rows_present/可选字段/分组）。"""
     dates = [day for day in calendar if day <= as_of][-DEFAULT_PANEL_LOOKBACK_DAYS:]
     if as_of not in dates:
         raise ValueError(
             f"交易日历不含 as_of={as_of}：无法重建面板（快照新鲜度检查已通过，不应发生）"
         )
-    chunks = [
-        build_panel_from_rows(pd.DataFrame(read_universe(day, db_path=snapshot_db_path)))
-        for day in dates
-    ]
-    optional_names = [name for name in chunks[0].fields if name not in _PANEL_FIELDS]
-    fields = {
-        name: pd.concat([chunk.fields[name] for chunk in chunks]).sort_index()
-        for name in [*_PANEL_FIELDS, *optional_names]
-    }
-    groups: dict[str, pd.DataFrame] | None = None
-    first_groups = chunks[0].groups
-    if first_groups:
-        collected: dict[str, list[pd.DataFrame]] = {}
-        for key in first_groups:
-            frames: list[pd.DataFrame] = []
-            for chunk in chunks:
-                if chunk.groups is None or key not in chunk.groups:
-                    continue
-                frames.append(chunk.groups[key])
-            collected[key] = frames
-        groups = {key: pd.concat(frames).sort_index() for key, frames in collected.items()}
-    return MarketPanel(fields=fields, groups=groups)
+    return factors_panel.load_panel(snapshot_db_path, dates=dates)
 
 
 def _amounts_by_code(

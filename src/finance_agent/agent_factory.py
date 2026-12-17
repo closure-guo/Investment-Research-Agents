@@ -1582,11 +1582,11 @@ def _factor_library_payload(
             normalized_symbol, "因子库不存在（未初始化）：无 active 因子"
         )
     try:
-        from finance_agent.factors.monitor import _load_panel, _recent_trade_dates
+        from finance_agent.factors.panel import load_panel, recent_trade_dates
         from finance_agent.factors.tools import query_factor_library as _query_factor_library
 
-        dates = _recent_trade_dates(snapshot_path, as_of=as_of, limit=lookback)
-        panel = _load_panel(snapshot_path, dates=dates)
+        dates = recent_trade_dates(snapshot_path, as_of=as_of, limit=lookback)
+        panel = load_panel(snapshot_path, dates=dates)
         return _query_factor_library(
             normalized_symbol, panel=panel, as_of=as_of, db_path=library_path
         )

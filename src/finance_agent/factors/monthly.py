@@ -41,12 +41,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from finance_agent.data.snapshot import (
-    _parse_date_param,  # noqa: PLC2701 - 私有跨模块导入与 monitor 同先例（日期严格解析单一来源）
-    init_snapshot_db,
-    latest_snapshot_date,
-)
-from finance_agent.factors.constraints import ADMISSION_PANEL_LOOKBACK_DAYS
 from finance_agent.factors.dsl import (
     AstNode,
     Call,
@@ -56,10 +50,7 @@ from finance_agent.factors.dsl import (
 )
 from finance_agent.factors.eval_engine import MarketPanel
 from finance_agent.factors.library import list_factors, list_ic_series
-from finance_agent.factors.monitor import (  # noqa: PLC2701 - 面板取数辅助单一来源（同包先例）
-    _load_panel,
-    _recent_trade_dates,
-)
+from finance_agent.factors.panel import load_panel_window
 from finance_agent.factors.propose import (
     MIN_BROAD_BATCH_N,
     GatewayProposalClient,
@@ -198,33 +189,8 @@ def _operator_ic(*, db_path: str | Path | None = None, window: int = IC_WINDOW) 
 def _panel_from_snapshot(
     snapshot_db_path: str | Path | None, *, as_of: str | None = None
 ) -> MarketPanel:
-    """快照库 → 准入面板（fail loud：空库/深度不足/窗口内无数据 → ``ValueError``）。
-
-    准入面板深度 = ``ADMISSION_PANEL_LOOKBACK_DAYS``（≥500 交易日，**独立于**衰减
-    监控的 ``DECAY_WINDOW+30`` 口径）——闸①缺失率含热身期 NaN，浅面板使长窗因子
-    结构性拒收；可用深度不足下限 → fail loud（MUST NOT 以浅面板放行评估，
-    unify-quant-research-architecture D1）。
-    """
-    init_snapshot_db(snapshot_db_path)  # 幂等建表：空库读也确定（不抛 no such table）
-    resolved = as_of
-    if resolved is None:
-        resolved = latest_snapshot_date(snapshot_db_path)
-        if resolved is None:
-            raise ValueError("快照库为空：无法构造因子准入面板（先跑 market_snapshot_daily）")
-    else:
-        resolved = _parse_date_param(resolved, param="as_of").isoformat()
-    dates = _recent_trade_dates(
-        snapshot_db_path, as_of=resolved, limit=ADMISSION_PANEL_LOOKBACK_DAYS
-    )
-    if not dates:
-        raise ValueError(f"快照库在 {resolved} 前无数据：无法构造因子准入面板")
-    if len(dates) < ADMISSION_PANEL_LOOKBACK_DAYS:
-        raise ValueError(
-            f"准入面板深度不足：可用 {len(dates)} 个交易日 < 下限 "
-            f"{ADMISSION_PANEL_LOOKBACK_DAYS}（先补历史回填："
-            "scripts/backfill_market_snapshot.py）"
-        )
-    return _load_panel(snapshot_db_path, dates=dates)
+    """兼容薄包装：委托 ``factors.panel.load_panel_window``（准入深度口径单一来源）。"""
+    return load_panel_window(snapshot_db_path, as_of=as_of)
 
 
 def _rejection_reason(result: AdmissionResult) -> str:

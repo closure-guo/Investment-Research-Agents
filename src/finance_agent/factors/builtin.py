@@ -45,10 +45,10 @@ from typing import Any
 
 from finance_agent.factors.eval_engine import MarketPanel
 from finance_agent.factors.library import list_factors
-from finance_agent.factors.monthly import (  # noqa: PLC2701 - 面板取数/原因码口径单一来源（同 monitor 先例）
-    _panel_from_snapshot,
+from finance_agent.factors.monthly import (  # noqa: PLC2701 - 原因码口径单一来源（候选 4 迁移）
     _rejection_reason,
 )
+from finance_agent.factors.panel import load_panel_window as _panel_from_snapshot
 from finance_agent.factors.validate import AdmissionResult, admit_candidates
 
 # 注册词表（逐字；库内 category/source 列值）

@@ -27,12 +27,12 @@ from pathlib import Path
 from typing import Any
 
 from finance_agent.factors.eval_engine import MarketPanel
-from finance_agent.factors.monthly import (  # noqa: PLC2701 - 预检/面板口径单一来源（同先例）
-    _panel_from_snapshot,
+from finance_agent.factors.monthly import (  # noqa: PLC2701 - 预检/拒收口径单一来源（候选 4 迁移）
     _preflight,
     _rejected_gate_detail,
     _rejection_reason,
 )
+from finance_agent.factors.panel import load_panel_window as _panel_from_snapshot
 from finance_agent.factors.validate import admit_candidates
 
 # 通道来源标注（逐字；库内 factors.source 列值——与 proposal/builtin 并列）

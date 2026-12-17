@@ -39,9 +39,7 @@ from finance_agent.factors.library import (
     list_ic_series,
     set_factor_diagnostics,
 )
-from finance_agent.factors.monthly import (
-    _panel_from_snapshot,  # noqa: PLC2701 -- 与 builtin/harvest 同先例
-)
+from finance_agent.factors.panel import load_panel_window as _panel_from_snapshot
 from finance_agent.factors.style_exposure import (  # noqa: PLC2701
     MIN_STYLE_SAMPLES,
     compute_style_exposure,
