@@ -4,12 +4,10 @@ LangGraph 多 Agent A 股分析系统：FastAPI 后端 + React 18/Vite 前端。
 
 ---
 
-## 会话启动（每次会话开始必须先执行）
+## 会话启动
 
-按以下顺序加载前置依赖：
-
-1. 调用 `using-superpowers` 技能 → 加载 Superpowers 工作流体系
-2. 读取 `docs/project-workflow.md` → 获取本项目执行 SOP 地图
+- **改代码（新功能 / 行为变更 / 修 bug）的任务**：先读 `docs/project-workflow.md`（执行 SOP 地图），按其「任务路由」执行；并按需调用 `using-superpowers` 技能加载工作流体系。
+- 只读巡检 / 问答 / 运营查询：不需要读 SOP，直接干活。
 
 ---
 
@@ -27,14 +25,21 @@ LangGraph 多 Agent A 股分析系统：FastAPI 后端 + React 18/Vite 前端。
 ## 常用命令
 
 ```bash
-docker compose up -d --build          # 全栈启动（重建前先查 /api/sessions 无 running 会话，见红线）
-uv run uvicorn finance_agent.api:app --host 127.0.0.1 --port 8000 --reload  # 后端
+uv run python scripts/deploy.py --dry-run   # 部署预检：门禁 + 处置计划，零变更（先跑这个）
+uv run python scripts/deploy.py             # 拉取 main + 重启应用容器 + 健康探针（内置门禁，见红线）
+docker compose up -d --build                # 冷启动全栈（栈未起时；同样受红线门禁约束）
+uv run uvicorn finance_agent.api:app --host 127.0.0.1 --port 8000 --reload  # 后端（本地开发）
 cd frontend && npm run dev            # 前端
-uv run pytest                         # 后端测试
+uv run pytest                         # 后端测试（本机若遇 msys 子进程被杀（#564），改用仓库外 `C:\Python314\python.exe` + PYTHONPATH 指向 `.venv/Lib/site-packages;src`）
 uv run ruff check                     # Lint
 uv run mypy                           # 类型检查
 cd frontend && npm test               # 前端测试
+cd frontend && npm run typecheck      # 前端类型检查（CI 同款门禁）
 ```
+
+## 工具使用
+
+- 要改的文件先用 Read 打开再 Edit——Edit 只认 Read 的读取记录，Bash 里的 `sed`/`cat` 查看不算（否则被拒 "File has not been read yet"）。
 
 ---
 
@@ -50,8 +55,6 @@ cd frontend && npm test               # 前端测试
 | 重大架构决策 | 涉及架构层面取舍 | 落 `docs/adr/`（agent 可新建；改既有 ADR 须追加修订记录） | — |
 | 小改动 | typo / 文案 / 配置 | 直接改 | — |
 
-**交互类变更判别**：delta 涉及前端 UI、SSE 流式、会话切换、状态流转中任一者 → 走 `project-workflow.md` §3 完整管线（含 E2E 门禁）。
-
 ---
 
 ## 红线（检查清单，不展开）
@@ -62,8 +65,7 @@ cd frontend && npm test               # 前端测试
 - [ ] E2E 禁止 mock 被测系统（`route.fulfill` / MSW 拦截业务接口响应 = 红线）；LLM/第三方 API 可用 `TESTING=1` stub，但须配 `@live` 用例 nightly 防漂移
 - [ ] archive 前置条件：`tasks.md` 全勾 + verification 通过 + E2E 门禁通过（交互类适用）+ 人工验证报告落 `tests/validation/`
 - [ ] 排查 bug 必须同时查后端日志和 Langfuse trace
-- [ ] 重建/重启后端（`docker compose up -d --build` / restart）前先查 `GET /api/sessions` 无 `status=running` 会话；有运行中分析须等其完成或经用户确认再动——宿主机改码不触发容器内 `--reload`（WSL2 bind mount 的 inotify 不传播），手动重建撞上运行中分析会把它杀成 interrupted（2026-10-04 一日三例）
-- [ ] 交易日 15:30–17:10（日批窗口）与 17:55–20:45（cohort/日报）不重建/重启后端——进程内日批被杀即当日断供，且「跑了一半被杀」的僵尸 running 行会被启动补跑的 running-skip 规则挡住、6h 窗内无人接管（2026-10-21~23 连发三例，issue #455）；重启前除查会话外，查 `GET /api/v1/ops/jobs` 无 running 作业
+- [ ] 重建/重启后端一律走 `scripts/deploy.py`（先 `--dry-run` 看计划）：门禁已内置——`running` 会话（2026-10-04 一日三例）、`running` 作业 + 交易日重启禁区 15:30–17:10 / 17:55–20:45（2026-10-21~23 连发三例，issue #455）。宿主机改码不触发容器内 `--reload`（WSL2 bind mount 的 inotify 不传播），必须重建才能加载新码
 - [ ] 系统性问题记录到 `docs/incidents/`（编号文档 + 更新 README 索引）
 - [ ] 指标低 ≠ 能力差：任何聚合指标进入处置（重试 / 改 prompt / 判定 agent 缺陷 / 写进报告结论）前，必须先分桶归因、逐条人工终裁；自动化处置只允许挂在终裁为「真错误」的桶上（incident 026）
 - [ ] Issue 一律用 `gh` CLI；标签规范见 `docs/agents/triage-labels.md`
