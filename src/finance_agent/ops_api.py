@@ -83,11 +83,13 @@ from finance_agent.outcome.ops.jobs import (
     SCHEDULES,
     CohortDisabled,
     JobAlreadyRunning,
+    execute_run,
     mark_run_active,
     mark_run_finished,
     run_job,
 )
 from finance_agent.outcome.ops.jobs import sweep_stale_running as sweep_stale_running_shared
+from finance_agent.outcome.ops.jobspec import LONG_TASK_SPECS
 from finance_agent.outcome.ops.model import (
     COHORT_DEFAULT_ENABLED,
     COHORT_DEFAULT_HOUR,
@@ -146,14 +148,12 @@ POSITIONING_PATHWAY = "pathway"
 POSITIONING_SKILL = "skill"
 POSITIONING_UPPER_BOUND = "upper_bound"
 
-# 长任务:kind → (batch 层函数名, summary 裁剪器)
-_TASK_FUNC_NAMES: dict[str, str] = {
-    "backtest": "run_backtest_task",
-    "probe": "run_probe_task",
-    "health": "run_health_task",
+# 长任务规格来自 JobSpec 表（kind=long_task，不进 JOB_IDS）；summary 裁剪器仍在此
+# 绑定展示层实现。同类长任务单飞锁(进程内;单 uvicorn worker 前提)。
+_LONG_TASK_BY_ID = {spec.id: spec for spec in LONG_TASK_SPECS}
+_KIND_LOCKS: dict[str, threading.Lock] = {
+    spec.id: threading.Lock() for spec in LONG_TASK_SPECS
 }
-# 同类长任务单飞锁(进程内;单 uvicorn worker 前提)
-_KIND_LOCKS: dict[str, threading.Lock] = {kind: threading.Lock() for kind in _TASK_FUNC_NAMES}
 
 # 本进程启动时刻:早于它的 running 行必为上一进程遗留(悬挂行清扫依据)
 _PROCESS_STARTED_AT = datetime.now().isoformat()
@@ -807,33 +807,40 @@ _TASK_SUMMARY: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 }
 
 
-def _finish_run_safely(run_id: int, **kwargs: Any) -> None:
-    try:
-        finish_job_run(run_id, **kwargs)
-    except Exception:  # noqa: BLE001 - 收尾落库失败只记日志(锁必须照常释放)
-        logger.exception("长任务终态落库失败 run_id=%s", run_id)
-
-
 def _run_task(kind: str, run_id: int, kwargs: dict[str, Any]) -> None:
-    """后台线程体:跑长任务 → 落终态;任何失败都不向线程外抛(旁路铁律)。"""
+    """后台线程体:经共享 ``execute_run`` 跑长任务 → 落终态（旁路铁律不外抛）。"""
     try:
-        try:
-            func = _resolve_batch_func(_TASK_FUNC_NAMES[kind])
-            result = func(**kwargs)
-            summary = (
-                _TASK_SUMMARY[kind](result) if isinstance(result, dict) else {"result": str(result)}
-            )
-        except Exception as exc:  # noqa: BLE001 - 任务失败落历史,线程不得炸进程
-            error = f"{type(exc).__name__}: {exc}"
+        spec = _LONG_TASK_BY_ID[kind]
+
+        def _invoke() -> Any:
+            return _resolve_batch_func(spec.resolver)(**kwargs)
+
+        def _normalize(result: Any) -> dict[str, Any]:
+            if isinstance(result, dict):
+                return _TASK_SUMMARY[kind](result)
+            return {"result": str(result)}
+
+        outcome = execute_run(
+            kind,
+            kind="manual",
+            source="manual",
+            func=_invoke,
+            run_id=run_id,
+            normalize_summary=_normalize,
+            swallow_finish_error=True,
+        )
+        if outcome["status"] == "ok":
+            logger.info("ops 长任务完成 kind=%s run_id=%s", kind, run_id)
+        else:
             logger.warning(
-                "ops 长任务失败 kind=%s run_id=%s: %s", kind, run_id, error, exc_info=True
+                "ops 长任务失败 kind=%s run_id=%s: %s",
+                kind,
+                run_id,
+                outcome["error"],
+                exc_info=True,
             )
-            _finish_run_safely(run_id, status="failed", error=error)
-            return
-        _finish_run_safely(run_id, status="ok", summary=summary)
-        logger.info("ops 长任务完成 kind=%s run_id=%s", kind, run_id)
     finally:
-        mark_run_finished(run_id)  # 收尾即注销所有权(悬挂清扫据此恢复时钟判定)
+        mark_run_finished(run_id)  # 兜底：execute_run 已注销；重复注销幂等
         _KIND_LOCKS[kind].release()
 
 
