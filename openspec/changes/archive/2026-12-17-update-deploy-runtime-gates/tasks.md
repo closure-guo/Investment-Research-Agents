@@ -11,5 +11,5 @@
 
 ## 3. 验证
 - [x] 3.1 `openspec validate update-deploy-runtime-gates --strict` 通过
-- [ ] 3.2 PR 上 CI 绿（证据：PR 链接与 run 结论）
-- [ ] 3.3 验证报告落 `tests/validation/2026-12-17-sop-deploy-gates-validation.md`
+- [x] 3.2 PR 上 CI 绿（证据：PR #665，run 50071632023 lint-and-test pass 12m58s，run 50071631907 stub pass 18m48s）
+- [x] 3.3 验证报告落 `tests/validation/2026-12-17-sop-deploy-gates-validation.md`
