@@ -47,8 +47,8 @@ async def consume_sse(stream, label: str) -> None:
             return
 
 
-async def test_sessions_responsive_during_search_stock():
-    """验证 search_stock 执行期间 /api/sessions 能并发响应。"""
+async def run_check():
+    """验证 search_stock 执行期间 /api/sessions 能并发响应（手动脚本，非 pytest 用例）。"""
     print("=" * 60)
     print("测试：search_stock 执行期间 /api/sessions 响应时间")
     print("=" * 60)
@@ -156,5 +156,5 @@ async def test_sessions_responsive_during_search_stock():
 
 
 if __name__ == "__main__":
-    result = asyncio.run(test_sessions_responsive_during_search_stock())
+    result = asyncio.run(run_check())
     exit(0 if result else 1)

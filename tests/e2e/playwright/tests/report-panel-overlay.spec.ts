@@ -92,7 +92,10 @@ test.describe('报告面板与主顶栏层叠', () => {
       .poll(() => toolbarRowCoveredByPanel(page), { timeout: 5_000 })
       .toBe(true)
 
-    // 8. 主顶栏不再渲染无交互的圆形装饰占位（w-7 h-7 rounded-full 空 div）
-    await expect(page.locator('header div.w-7.h-7.rounded-full')).toHaveCount(0)
+    // 8. 主顶栏不再渲染无内容的装饰占位空 div
+    const emptyHeaderDivs = await page.locator('header div').evaluateAll((els) =>
+      els.filter((el) => (el.textContent ?? '').trim() === '' && el.childElementCount === 0).length,
+    )
+    expect(emptyHeaderDivs).toBe(0)
   })
 })

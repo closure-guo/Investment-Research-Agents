@@ -59,10 +59,10 @@ test.describe('思考-搜索-思考 时间序列', () => {
     await expect(page.getByText('我需要先搜索一下实时信息')).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText(/搜索结果显示茅台近期有提价动作/)).toBeVisible({ timeout: 10_000 })
     const assistant = page.getByTestId('agui-assistant-message')
-    const thinkBlocks = assistant.locator('div.rounded-lg', {
-      hasText: /实时信息|提价动作/,
-    })
+    const thinkBlocks = assistant.getByTestId('agui-reasoning-block')
     await expect(thinkBlocks).toHaveCount(2, { timeout: 10_000 })
+    await expect(thinkBlocks.nth(0)).toContainText('我需要先搜索一下实时信息')
+    await expect(thinkBlocks.nth(1)).toContainText('搜索结果显示茅台近期有提价动作')
   })
 
   test('2. 时间序列顺序：思考1 -> 搜索 -> 思考2 -> response', async ({ page }) => {

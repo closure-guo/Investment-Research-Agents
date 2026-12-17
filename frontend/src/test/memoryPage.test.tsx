@@ -97,7 +97,7 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
     render(<MemoryPage onBack={() => {}} />)
 
     // 默认待确认：只渲染 pending，筛选按钮 aria-pressed 标记当前态
-    expect(await screen.findByTestId('page-shell-list-item-c1')).toBeTruthy()
+    await screen.findByTestId('page-shell-list-item-c1')
     expect(screen.queryByTestId('page-shell-list-item-c2')).toBeNull()
     expect(screen.queryByTestId('page-shell-list-item-c3')).toBeNull()
     expect(screen.getByTestId('memory-filter-pending').getAttribute('aria-pressed')).toBe('true')
@@ -107,13 +107,13 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
 
     // 切已确认
     fireEvent.click(screen.getByTestId('memory-filter-confirmed'))
-    expect(await screen.findByTestId('page-shell-list-item-c2')).toBeTruthy()
+    await screen.findByTestId('page-shell-list-item-c2')
     expect(screen.queryByTestId('page-shell-list-item-c1')).toBeNull()
     expect(screen.getByTestId('memory-filter-confirmed').getAttribute('aria-pressed')).toBe('true')
 
     // 切已驳回
     fireEvent.click(screen.getByTestId('memory-filter-rejected'))
-    expect(await screen.findByTestId('page-shell-list-item-c3')).toBeTruthy()
+    await screen.findByTestId('page-shell-list-item-c3')
     expect(screen.queryByTestId('page-shell-list-item-c2')).toBeNull()
   })
 
@@ -122,7 +122,7 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
     render(<MemoryPage onBack={() => {}} />)
 
     fireEvent.click(await screen.findByTestId('page-shell-list-item-c1'))
-    expect(await screen.findByTestId('memory-detail-text')).toBeTruthy()
+    await screen.findByTestId('memory-detail-text')
     fireEvent.click(screen.getByTestId('page-shell-confirm'))
 
     // 确认请求对准条款 id；随后待确认列表移除 C（且无页面级报错）
@@ -130,14 +130,14 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
       expect(fetchMock).toHaveBeenCalledWith('/api/memory/clauses/c1/confirm', expect.objectContaining({ method: 'POST' }))
     )
     await waitFor(() => expect(screen.queryByTestId('page-shell-list-item-c1')).toBeNull())
-    expect(screen.getByTestId('page-shell-list-item-c2')).toBeTruthy()
+    screen.getByTestId('page-shell-list-item-c2')
     expect(screen.queryByTestId('memory-error')).toBeNull()
 
     // 切已确认列表 → C 出现且徽章为「已确认」（spec 场景）
     fireEvent.click(screen.getByTestId('memory-filter-confirmed'))
     const item = await screen.findByTestId('page-shell-list-item-c1')
     expect(item.textContent).toContain('待确认条款一')
-    expect(within(screen.getByTestId('memory-status-c1')).getByText('已确认')).toBeTruthy()
+    within(screen.getByTestId('memory-status-c1')).getByText('已确认')
   })
 
   it('驳回流：驳回后待确认列表移除，已驳回列表出现（徽章已驳回）', async () => {
@@ -154,7 +154,7 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
 
     fireEvent.click(screen.getByTestId('memory-filter-rejected'))
     await screen.findByTestId('page-shell-list-item-c1')
-    expect(within(screen.getByTestId('memory-status-c1')).getByText('已驳回')).toBeTruthy()
+    within(screen.getByTestId('memory-status-c1')).getByText('已驳回')
   })
 
   it('空态如实：无 pending 条款 → 说明等待月批提炼，不显示骨架屏/错误态', async () => {
@@ -189,12 +189,12 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
     )
     render(<MemoryPage onBack={() => {}} />)
 
-    expect(await screen.findByTestId('memory-error')).toBeTruthy()
+    await screen.findByTestId('memory-error')
     expect(screen.queryByTestId('memory-empty')).toBeNull()
 
     failing = false
     fireEvent.click(screen.getByTestId('memory-retry'))
-    expect(await screen.findByTestId('page-shell-list-item-c1')).toBeTruthy()
+    await screen.findByTestId('page-shell-list-item-c1')
     expect(screen.queryByTestId('memory-error')).toBeNull()
   })
 
@@ -228,7 +228,7 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
     expect(screen.getByTestId('memory-confirm-effect-note').textContent).toContain('确认后即刻生效注入风控辩论')
 
     // 状态徽章（StatusBadge 复用，label 为条款态文案）
-    expect(within(screen.getByTestId('memory-status-c1')).getByText('待确认')).toBeTruthy()
+    within(screen.getByTestId('memory-status-c1')).getByText('待确认')
   })
 
   it('直达 /memory 渲染记忆确认页', async () => {
@@ -236,8 +236,8 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
     window.history.pushState({}, '', '/memory')
     render(<App />)
 
-    expect(await screen.findByTestId('memory-page')).toBeTruthy()
-    expect(await screen.findByTestId('page-shell-list-item-c1')).toBeTruthy()
+    await screen.findByTestId('memory-page')
+    await screen.findByTestId('page-shell-list-item-c1')
   })
 
   it('侧边栏折叠图标（aria-label=记忆）进入 /memory', async () => {
@@ -249,7 +249,7 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
     expect(entry.getAttribute('aria-label')).toBe('记忆')
     fireEvent.click(entry)
 
-    expect(await screen.findByTestId('memory-page')).toBeTruthy()
+    await screen.findByTestId('memory-page')
     expect(window.location.pathname).toBe('/memory')
   })
 
@@ -263,7 +263,7 @@ describe('记忆确认页（delta add-memory-confirmation T2.2）', () => {
     expect(action.textContent).toContain('记忆')
     fireEvent.click(action)
 
-    expect(await screen.findByTestId('memory-page')).toBeTruthy()
+    await screen.findByTestId('memory-page')
     expect(window.location.pathname).toBe('/memory')
   })
 })

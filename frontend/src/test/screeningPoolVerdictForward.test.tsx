@@ -39,7 +39,7 @@ describe('池分析裁决前向记账卡（fix-analysis-pipeline-gaps 13.x）', 
   it('读数齐全：pass / reject 与差值逐字呈现', async () => {
     mockFetch(body())
     render(<PoolVerdictForwardCard poolTier="main" />)
-    await waitFor(() => expect(screen.getByTestId('pool-verdict-forward-pass')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('pool-verdict-forward-pass'))
     expect(screen.getByTestId('pool-verdict-forward-pass').textContent).toContain('n=42')
     expect(screen.getByTestId('pool-verdict-forward-pass').textContent).toContain('1.20%')
     expect(screen.getByTestId('pool-verdict-forward-reject').textContent).toContain('n=35')
@@ -57,7 +57,7 @@ describe('池分析裁决前向记账卡（fix-analysis-pipeline-gaps 13.x）', 
       })
     )
     render(<PoolVerdictForwardCard poolTier="main" />)
-    await waitFor(() => expect(screen.getByTestId('pool-verdict-forward-insufficient')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('pool-verdict-forward-insufficient'))
     expect(screen.getByTestId('pool-verdict-forward-insufficient').textContent).toContain('30')
     expect(screen.getByTestId('pool-verdict-forward-diff').textContent).not.toContain('%')
   })

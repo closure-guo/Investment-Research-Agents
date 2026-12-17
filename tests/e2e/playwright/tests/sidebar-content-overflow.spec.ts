@@ -68,7 +68,7 @@ test('长会话名不撑破展开态侧边栏：按钮/搜索框/会话名均在
 
     // 长会话名 div（truncate）：列表 px-2 + 行 px-3 → 上限 256-16-24 = 216；
     // 宽度被约束后 ellipsis 才在可视区内生效
-    const nameDiv = page.getByTestId('session-list').locator('.truncate').filter({ hasText: LONG_NAME })
+    const nameDiv = page.getByTestId('session-list').getByTestId('session-name').filter({ hasText: LONG_NAME })
     await expect(nameDiv).toHaveCount(1)
     await expect
       .poll(async () => (await nameDiv.boundingBox())?.width ?? Number.POSITIVE_INFINITY, {

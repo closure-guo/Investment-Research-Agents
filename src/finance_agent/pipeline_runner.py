@@ -37,6 +37,15 @@ from finance_agent.timeline_builder import (
 # 误判为超时。部署可用 PIPELINE_TIMEOUT_SECONDS 环境变量覆盖。
 PIPELINE_TIMEOUT_DEFAULT_SECONDS = 2400
 
+
+def resolve_pipeline_timeout() -> float:
+    """解析管线全局超时（秒）：PIPELINE_TIMEOUT_SECONDS 环境变量，缺省取默认常量。
+
+    单一解析入口，供 PipelineRunner._run 与 agent_factory._make_run_deep_analysis 共用。
+    """
+    return float(os.environ.get("PIPELINE_TIMEOUT_SECONDS", str(PIPELINE_TIMEOUT_DEFAULT_SECONDS)))
+
+
 logger = logging.getLogger(__name__)
 
 _SSE_DATA_RE = re.compile(r"^data: (.*)$", re.MULTILINE)
@@ -444,9 +453,7 @@ class PipelineRunner:
         # node_start 置位、node_complete 清空（用户决策 2026-07-30）
         currentNode = ""
         # 管线全局超时（环境变量可配置，默认 2400s = 40 分钟）
-        pipeline_timeout = float(
-            os.environ.get("PIPELINE_TIMEOUT_SECONDS", str(PIPELINE_TIMEOUT_DEFAULT_SECONDS))
-        )
+        pipeline_timeout = resolve_pipeline_timeout()
         start_time = time.time()
         # 终态是否已发布（cancel/超时/异常时为 True，finally 不再发 done）
         terminalPublished = False

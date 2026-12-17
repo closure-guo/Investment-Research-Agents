@@ -1,13 +1,82 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import type { SSEEvent, SessionDetail } from '../../types'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import type { SessionDetail } from '../../types'
 import { StreamStore, resetStreamStore } from '../../stores/streamStore'
 import { IDLE_STATE } from '../../stores/streamStore/types'
 
-// StreamStore 时序测试：不渲染 React，直接驱动 store
-// 覆盖：双会话并发、切换续传、seq 去重、resume 204、单读取器保证
+// StreamStore 时序测试：不渲染 React，直接经公开 API（submit/resume/switchSession/
+// cancel/rebuildSession）+ 受控 SSE fetch 驱动 store，不读写私有字段。
+// 覆盖：双会话隔离、切换续传、seq 去重、seq 空洞 resync、单读取器、journal replay、
+// 终态重建与防御性清理。
+
+function sseResponse(events: object[]): Response {
+  const encoder = new TextEncoder()
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const ev of events) c.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`))
+        c.close()
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  )
+}
+
+function controlledSse(signal?: AbortSignal) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c
+      const abort = () => {
+        try {
+          c.error(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+        } catch {
+          /* 已关闭 */
+        }
+      }
+      if (signal?.aborted) abort()
+      else signal?.addEventListener('abort', abort, { once: true })
+    },
+  })
+  return {
+    response: new Response(stream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }),
+    send(ev: object) {
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(ev)}\n\n`))
+    },
+    close() {
+      controller.close()
+    },
+  }
+}
+
+function detail(over: Partial<SessionDetail> & { status: string }): SessionDetail {
+  return {
+    session_id: 's1',
+    stock_code: '',
+    stock_name: '',
+    display_name: '',
+    created_at: '2026-08-10T00:00:00',
+    duration_ms: 0,
+    session_type: 'chat',
+    report_markdown: '',
+    chart_data: null,
+    analyst_reports: {},
+    agent_process: {},
+    analyst_summaries: {},
+    chat_history: [],
+    pipeline_snapshot: null,
+    ...over,
+  } as unknown as SessionDetail
+}
 
 beforeEach(() => {
   resetStreamStore()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('StreamStore - 基础订阅', () => {
@@ -16,14 +85,12 @@ describe('StreamStore - 基础订阅', () => {
     expect(store.getSnapshot('nonexistent')).toBe(IDLE_STATE)
   })
 
-  it('subscribe / emit 通知监听器', async () => {
+  it('subscribe / 状态变更通知监听器', async () => {
     const store = new StreamStore()
     const listener = vi.fn()
     store.subscribe(listener)
 
-    // 手动设置一个状态触发 emit
-    store['streams'].set('s1', { phase: 'streaming', messages: [], lastSeq: 0 })
-    store['emit']()
+    store.switchSession('s1')
 
     await new Promise((r) => setTimeout(r, 0))
     expect(listener).toHaveBeenCalled()
@@ -31,147 +98,239 @@ describe('StreamStore - 基础订阅', () => {
 })
 
 describe('StreamStore - seq 守门', () => {
-  it('过期事件被丢弃（seq <= lastSeq）', () => {
+  it('过期事件被丢弃（seq <= lastSeq）', async () => {
     const store = new StreamStore()
-    store['streams'].set('s1', { phase: 'streaming', messages: [], lastSeq: 5 })
+    store.rebuildSession('s1', detail({ status: 'completed', last_seq: 5 }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse([{ type: 'chat_token', token: '旧', seq: 3 }])),
+    )
 
-    const listener = vi.fn()
-    store.subscribe(listener)
+    await store.resume('s1')
 
-    store['applyEvent']('s1', { type: 'chat_token', token: '旧', timestamp: '', seq: 3 } as SSEEvent)
     expect(store.getSnapshot('s1').messages).toHaveLength(0)
+    expect(store.getSnapshot('s1').lastSeq).toBe(5)
   })
 
-  it('正常事件更新 lastSeq', () => {
+  it('正常事件更新 lastSeq', async () => {
     const store = new StreamStore()
-    store['streams'].set('s1', { phase: 'streaming', messages: [], lastSeq: 5 })
+    store.rebuildSession('s1', detail({ status: 'completed', last_seq: 5 }))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse([{ type: 'chat_token', token: '新', seq: 6 }])),
+    )
 
-    store['applyEvent']('s1', { type: 'chat_token', token: '新', timestamp: '', seq: 6 } as SSEEvent)
+    await store.resume('s1')
+
     expect(store.getSnapshot('s1').lastSeq).toBe(6)
-    expect(store.getSnapshot('s1').messages).toHaveLength(1)
+    expect(
+      store.getSnapshot('s1').messages.find((m) => m.type === 'chat')?.chatResponse,
+    ).toBe('新')
   })
 
-  it('seq 空洞触发 resync', () => {
+  it('seq 空洞触发 resync（以当前 lastSeq 为 after_seq 重新拉流）', async () => {
     const store = new StreamStore()
-    store['streams'].set('s1', { phase: 'streaming', messages: [], lastSeq: 5 })
+    store.rebuildSession('s1', detail({ status: 'completed', last_seq: 5 }))
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/analyze') {
+        return sseResponse([{ type: 'chat_token', token: '跳号', seq: 8 }])
+      }
+      if (url.includes('/api/sessions/s1/stream')) {
+        return new Response(null, { status: 204 })
+      }
+      return new Response('{}', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
 
-    const resumeSpy = vi.spyOn(store, 'resume').mockResolvedValue(undefined)
+    await store.submit({
+      query: 'x',
+      api_key: 'k',
+      user_id: 'u',
+      analysis_type: 'comprehensive',
+      session_id: 's1',
+    })
 
-    store['applyEvent']('s1', { type: 'chat_token', token: '跳号', timestamp: '', seq: 8 } as SSEEvent)
-    expect(resumeSpy).toHaveBeenCalledWith('s1')
+    await vi.waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some((c) =>
+          String(c[0]).includes('/api/sessions/s1/stream?after_seq=5'),
+        ),
+      ).toBe(true),
+    )
   })
 })
 
-describe('StreamStore - 事件按 sessionId 分流', () => {
-  it('双会话事件各自独立', () => {
+describe('StreamStore - 事件按 sessionId 隔离', () => {
+  it('双会话事件各自独立', async () => {
     const store = new StreamStore()
-    store['streams'].set('s1', { phase: 'streaming', messages: [], lastSeq: 0 })
-    store['streams'].set('s2', { phase: 'streaming', messages: [], lastSeq: 0 })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === '/api/analyze') {
+          const body = JSON.parse(String(init?.body ?? '{}'))
+          return sseResponse([
+            { type: 'chat_token', token: body.session_id === 's1' ? 'A' : 'B', seq: 1 },
+          ])
+        }
+        return new Response('{}', { status: 404 })
+      }),
+    )
 
-    store['applyEvent']('s1', { type: 'chat_token', token: 'A', timestamp: '', seq: 1 } as SSEEvent)
-    store['applyEvent']('s2', { type: 'chat_token', token: 'B', timestamp: '', seq: 1 } as SSEEvent)
+    await store.submit({
+      query: 'a', api_key: 'k', user_id: 'u', analysis_type: 'comprehensive', session_id: 's1',
+    })
+    await store.submit({
+      query: 'b', api_key: 'k', user_id: 'u', analysis_type: 'comprehensive', session_id: 's2',
+    })
 
-    expect(store.getSnapshot('s1').messages[0].chatResponse).toBe('A')
-    expect(store.getSnapshot('s2').messages[0].chatResponse).toBe('B')
+    expect(
+      store.getSnapshot('s1').messages.find((m) => m.type === 'chat')?.chatResponse,
+    ).toBe('A')
+    expect(
+      store.getSnapshot('s2').messages.find((m) => m.type === 'chat')?.chatResponse,
+    ).toBe('B')
   })
 
-  it('迟到事件写入对应会话，不污染当前视图', () => {
+  it('后续事件只写入目标会话，不污染既有会话', async () => {
     const store = new StreamStore()
-    store['streams'].set('s1', { phase: 'streaming', messages: [], lastSeq: 0 })
-    store['streams'].set('s2', { phase: 'streaming', messages: [], lastSeq: 0 })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === '/api/analyze') {
+          const body = JSON.parse(String(init?.body ?? '{}'))
+          return sseResponse([
+            { type: 'chat_token', token: body.session_id === 's1' ? '迟到' : '当前', seq: 1 },
+          ])
+        }
+        return new Response('{}', { status: 404 })
+      }),
+    )
 
-    // 模拟 s1 的迟到事件在 s2 活跃时到达
-    store['applyEvent']('s1', { type: 'chat_token', token: '迟到', timestamp: '', seq: 1 } as SSEEvent)
-    store['applyEvent']('s2', { type: 'chat_token', token: '当前', timestamp: '', seq: 1 } as SSEEvent)
+    await store.submit({
+      query: 'a', api_key: 'k', user_id: 'u', analysis_type: 'comprehensive', session_id: 's1',
+    })
+    await store.submit({
+      query: 'b', api_key: 'k', user_id: 'u', analysis_type: 'comprehensive', session_id: 's2',
+    })
 
-    expect(store.getSnapshot('s1').messages[0].chatResponse).toBe('迟到')
-    expect(store.getSnapshot('s2').messages[0].chatResponse).toBe('当前')
+    expect(
+      store.getSnapshot('s1').messages.find((m) => m.type === 'chat')?.chatResponse,
+    ).toBe('迟到')
+    expect(
+      store.getSnapshot('s2').messages.find((m) => m.type === 'chat')?.chatResponse,
+    ).toBe('当前')
   })
 })
 
 describe('StreamStore - 单读取器保证', () => {
   it('新 submit abort 旧 reader', async () => {
     const store = new StreamStore()
-    const abort1 = new AbortController()
-    store['activeReader'] = { sessionId: 's1', abort: abort1 }
+    const signals: AbortSignal[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        signals.push(init!.signal!)
+        if (signals.length === 1) return controlledSse(init!.signal!).response
+        return sseResponse([])
+      }),
+    )
 
-    // 模拟 fetch 立即 reject（abort 后触发）
-    const originalFetch = globalThis.fetch
-    globalThis.fetch = vi.fn().mockRejectedValue(new DOMException('Aborted', 'AbortError'))
-
-    const submitPromise = store.submit({
+    const p1 = store.submit({
+      query: 'test', api_key: 'key', user_id: 'u1', analysis_type: 'comprehensive', session_id: 's1',
+    })
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
+    const p2 = store.submit({
       query: 'test', api_key: 'key', user_id: 'u1', analysis_type: 'comprehensive', session_id: 's2',
     })
-
-    // 等待微任务让 submit 执行到 abort 逻辑
-    await new Promise((r) => setTimeout(r, 10))
-
-    expect(abort1.signal.aborted).toBe(true)
-
-    globalThis.fetch = originalFetch
-    await submitPromise.catch(() => {})
+    await vi.waitFor(() => expect(signals).toHaveLength(2))
+    expect(signals[0].aborted).toBe(true)
+    await Promise.all([p1, p2])
   })
 })
 
 describe('StreamStore - switchSession', () => {
-  it('切换会话 abort 当前 reader 并清空 messages', () => {
+  it('切换会话 abort 当前 reader；原 live 状态保留、目标置 pending', async () => {
     const store = new StreamStore()
-    const abort = new AbortController()
-    store['activeReader'] = { sessionId: 's1', abort }
-    store['streams'].set('s1', { phase: 'streaming', messages: [{ id: 'm1', type: 'chat', content: '' }], lastSeq: 5 })
-    // 目标会话 s2 也需要有状态，才能触发 messages 清空逻辑
-    store['streams'].set('s2', { phase: 'idle', messages: [], lastSeq: 0 })
+    const signals: AbortSignal[] = []
+    let stream: ReturnType<typeof controlledSse> | null = null
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        signals.push(init!.signal!)
+        stream = controlledSse(init!.signal!)
+        return stream.response
+      }),
+    )
+    const p = store.submit({ message: 'a', api_key: 'k', user_id: 'u', session_id: 's1' })
+    await vi.waitFor(() => expect(stream).not.toBeNull())
+    stream!.send({ type: 'chat_token', token: '在途内容', seq: 1 })
+    await vi.waitFor(() => expect(store.getSnapshot('s1').lastSeq).toBe(1))
 
     store.switchSession('s2')
-
-    expect(abort.signal.aborted).toBe(true)
-    // s2 的 messages 被清空（从后端重建）
-    const s2State = store['streams'].get('s2')
-    expect(s2State?.messages).toHaveLength(0)
+    expect(signals[0].aborted).toBe(true)
+    expect(store.hasActiveReader()).toBe(false)
+    // 目标会话 s2 置 pending（等待从后端重建）
+    expect(store.getSnapshot('s2').origin).toBe('pending')
     // s1 的状态保留（lastSeq 用于续传）
-    const s1State = store['streams'].get('s1')
-    expect(s1State?.lastSeq).toBe(5)
+    expect(store.getSnapshot('s1').lastSeq).toBe(1)
+    expect(store.getSnapshot('s1').messages).toHaveLength(2)
+    await p
   })
 
-  it('switchSession(null) 仅 abort reader', () => {
+  it('switchSession(null) 仅 abort reader', async () => {
     const store = new StreamStore()
-    const abort = new AbortController()
-    store['activeReader'] = { sessionId: 's1', abort }
+    const signals: AbortSignal[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        signals.push(init!.signal!)
+        return controlledSse(init!.signal!).response
+      }),
+    )
+    const p = store.submit({ message: 'a', api_key: 'k', user_id: 'u', session_id: 's1' })
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
 
     store.switchSession(null)
-
-    expect(abort.signal.aborted).toBe(true)
-    expect(store['activeReader']).toBeNull()
+    expect(signals[0].aborted).toBe(true)
+    expect(store.hasActiveReader()).toBe(false)
+    await p
   })
 })
 
 describe('StreamStore - cancel', () => {
   it('cancel abort 本地 reader 并设置 interrupted', async () => {
     const store = new StreamStore()
-    const abort = new AbortController()
-    store['activeReader'] = { sessionId: 's1', abort }
-    store['streams'].set('s1', { phase: 'streaming', messages: [], lastSeq: 0 })
-
-    const originalFetch = globalThis.fetch
-    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true })
+    const signals: AbortSignal[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes('/cancel')) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        }
+        signals.push(init!.signal!)
+        return controlledSse(init!.signal!).response
+      }),
+    )
+    const p = store.submit({ message: 'a', api_key: 'k', user_id: 'u', session_id: 's1' })
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
 
     await store.cancel('s1')
-
-    expect(abort.signal.aborted).toBe(true)
+    expect(signals[0].aborted).toBe(true)
     expect(store.getSnapshot('s1').phase).toBe('interrupted')
-
-    globalThis.fetch = originalFetch
+    await p
   })
 })
 
 describe('StreamStore - rebuild 进行中会话走 journal replay', () => {
   // 刷新恢复架构修正：进行中（running/clarifying）会话刷新后，
   // 不再用 chat_history 快照重建 assistant 部分 + last_seq 续传（会丢失中间流式事件）。
-  // 改为：rebuild 只保留 user 消息（journal 不含 user_message 事件，须从 chat_history 补），
-  // lastSeq=0 让 resume 全量 replay journal（从第一个事件重放，逐条累积完整状态）。
+  // 改为：rebuild 只保留 user 消息，lastSeq=0 让 resume 全量 replay journal。
   // 终态会话（completed/failed/interrupted）仍走完整快照重建（chat_history 已是最终结果）。
   const runningDetail = {
     session_id: 's1', status: 'running', session_type: 'analysis', last_seq: 50,
+    report_markdown: '', chart_data: null, analyst_reports: {}, agent_process: {},
+    analyst_summaries: {}, pipeline_snapshot: null,
     chat_history: [
       { role: 'user', content: '分析热门股票', ts: '2026-08-10T00:00:00' },
       {
@@ -186,7 +345,6 @@ describe('StreamStore - rebuild 进行中会话走 journal replay', () => {
     const store = new StreamStore()
     store.rebuildSession('s1', runningDetail)
     const msgs = store.getSnapshot('s1').messages
-    // 只有 user 消息，不含 assistant chat（将被 replay 重建）
     expect(msgs).toHaveLength(1)
     expect(msgs[0].type).toBe('user')
     expect(msgs[0].content).toBe('分析热门股票')
@@ -214,9 +372,7 @@ describe('StreamStore - rebuild 进行中会话走 journal replay', () => {
       report_markdown: '# 报告', chart_data: {},
     } as unknown as SessionDetail)
     const snap = store.getSnapshot('s1')
-    // completed：lastSeq 用后端 last_seq（终态，不再 resume）
     expect(snap.lastSeq).toBe(99)
-    // assistant chat 保留（快照重建）
     expect(snap.messages.some((m) => m.type === 'chat')).toBe(true)
   })
 
@@ -236,30 +392,36 @@ describe('StreamStore - rebuild 进行中会话走 journal replay', () => {
     expect(msgs.some((m) => m.type === 'chat')).toBe(false)
   })
 
-  it('replay 后 journal 事件重建完整 assistant：reduce 从空累积出思考+工具+文本', () => {
+  it('replay 后 journal 事件重建完整 assistant：reduce 从空累积出思考+工具+文本', async () => {
     const store = new StreamStore()
     store.rebuildSession('s1', runningDetail)
-    // 模拟 resume(after_seq=0) 收到的 journal 事件（全量重放）。
-    // 回放首个事件是后端按 chat_history ts 注入的 user_message；到达时
-    // 清除 chat_history 种子（种子只是预览/204 兜底），由回放重建有序消息。
-    store['applyEvent']('s1', { type: 'user_message', content: '分析热门股票' } as SSEEvent)
-    store['applyEvent']('s1', { type: 'thinking_token', token: '日志里的完整思考', timestamp: '', seq: 1 } as SSEEvent)
-    store['applyEvent']('s1', { type: 'tool_call', name: 'web_search', args: {}, iteration: 0, timestamp: '', seq: 2 } as SSEEvent)
-    store['applyEvent']('s1', { type: 'chat_token', token: '完整回答', timestamp: '', seq: 3 } as SSEEvent)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          { type: 'user_message', content: '分析热门股票' },
+          { type: 'thinking_token', token: '日志里的完整思考', seq: 1 },
+          { type: 'tool_call', name: 'web_search', args: {}, iteration: 0, seq: 2 },
+          { type: 'chat_token', token: '完整回答', seq: 3 },
+          { type: 'done', seq: 4 },
+        ]),
+      ),
+    )
+
+    await store.resume('s1')
 
     const msgs = store.getSnapshot('s1').messages
-    // user + replay 重建的 chat
     expect(msgs).toHaveLength(2)
     expect(msgs[0].type).toBe('user')
     expect(msgs[1].type).toBe('chat')
-    // 思考、工具、文本都完整（来自 journal 全量重放，非残缺快照）
     const timeline = msgs[1].agentTimeline ?? []
-    const thinkingTexts = timeline.filter((t) => t.type === 'thinking').map((t) => t.content)
-    expect(thinkingTexts.join('')).toContain('日志里的完整思考')
+    expect(
+      timeline.filter((t) => t.type === 'thinking').map((t) => t.content).join(''),
+    ).toContain('日志里的完整思考')
     expect(msgs[1].chatResponse).toBe('完整回答')
   })
 
-  it('多轮会话全量回放恢复原始交错顺序（种子在首个回放事件清除）', () => {
+  it('多轮会话全量回放恢复原始交错顺序（种子在首个回放事件清除）', async () => {
     const store = new StreamStore()
     store.rebuildSession('s1', {
       ...runningDetail,
@@ -272,17 +434,22 @@ describe('StreamStore - rebuild 进行中会话走 journal replay', () => {
     // 种子：两条 user 堆在一起（预览/204 兜底）
     expect(store.getSnapshot('s1').messages.map((m) => m.type)).toEqual(['user', 'user'])
 
-    // 全量回放：user_message 注入 + 第一轮 chat + done + 第二轮 user + 管线
-    store['applyEvent']('s1', { type: 'user_message', content: '今日股票' } as SSEEvent)
-    store['applyEvent']('s1', { type: 'chat_token', token: '热门标的', timestamp: '', seq: 1 } as SSEEvent)
-    store['applyEvent']('s1', { type: 'done', seq: 2 } as SSEEvent)
-    store['applyEvent']('s1', { type: 'user_message', content: '万邦医药' } as SSEEvent)
-    store['applyEvent']('s1', {
-      type: 'tool_call', name: 'run_deep_analysis', args: {}, iteration: 0, timestamp: '', seq: 3,
-    } as SSEEvent)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        sseResponse([
+          { type: 'user_message', content: '今日股票' },
+          { type: 'chat_token', token: '热门标的', seq: 1 },
+          { type: 'done', seq: 2 },
+          { type: 'user_message', content: '万邦医药' },
+          { type: 'tool_call', name: 'run_deep_analysis', args: {}, iteration: 0, seq: 3 },
+        ]),
+      ),
+    )
+
+    await store.resume('s1')
 
     const msgs = store.getSnapshot('s1').messages
-    // 交错顺序恢复：user → chat → user → pipeline（管线 UI 不再丢失）
     expect(msgs.map((m) => m.type)).toEqual(['user', 'chat', 'user', 'pipeline'])
     expect(msgs[0].content).toBe('今日股票')
     expect(msgs[2].content).toBe('万邦医药')
@@ -290,28 +457,25 @@ describe('StreamStore - rebuild 进行中会话走 journal replay', () => {
 })
 
 describe('StreamStore - rebuild completed 会话追问新建 chat', () => {
-  it('completed 会话 rebuild 的 chat 不标 streaming（追问应新建）', () => {
-    // 对照：已完成会话的最后一条 chat 不标 streaming，
-    // 追问时 applyChatEventToLastChat 新建新一轮回复（不串字）
+  it('completed 会话 rebuild 的 chat 不标 streaming（追问应新建）', async () => {
     const store = new StreamStore()
-    store.rebuildSession('s1', {
-      session_id: 's1',
-      status: 'completed',
-      session_type: 'chat',
-      last_seq: 5,
-      report_markdown: '',
-      chart_data: {},
+    store.rebuildSession('s1', detail({
+      status: 'completed', last_seq: 5,
       chat_history: [
         { role: 'user', content: 'q', ts: '2026-08-10T00:00:00' },
         { role: 'assistant', content: '第一轮完整回复', ts: '2026-08-10T00:00:05', thinking: '', tool_calls: [] },
       ],
-    } as never)
+    }))
 
     const chat = store.getSnapshot('s1').messages.filter((m) => m.type === 'chat')
     expect(chat[0].streaming).toBeFalsy()
 
-    // 追问续传 thinking_token 应新建第二条 chat
-    store['applyEvent']('s1', { type: 'thinking_token', token: '第二轮思考', timestamp: '', seq: 6 } as SSEEvent)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse([{ type: 'thinking_token', token: '第二轮思考', seq: 6 }])),
+    )
+    await store.submit({ message: '追问', api_key: 'k', user_id: 'u', session_id: 's1' })
+
     const chats = store.getSnapshot('s1').messages.filter((m) => m.type === 'chat')
     expect(chats).toHaveLength(2)
     expect(chats[0].chatResponse).toBe('第一轮完整回复') // 第一轮不被污染
@@ -327,6 +491,7 @@ describe('StreamStore - completed 会话管线/报告锚点插入', () => {
     pipeline_anchor: 3,
     pipeline_snapshot: JSON.stringify({ layerTree: '[]', currentNodeId: '', progress: 1, updatedAt: 0 }),
     report_markdown: '# 报告', chart_data: {},
+    analyst_reports: {}, agent_process: {}, analyst_summaries: {},
     chat_history: [
       { role: 'user', content: '今日股票', ts: '2026-08-13T10:00:00' },
       { role: 'assistant', content: '热门标的', ts: '2026-08-13T10:00:30', thinking: '', tool_calls: [] },
@@ -359,28 +524,18 @@ describe('StreamStore - completed 会话管线/报告锚点插入', () => {
 })
 
 describe('StreamStore - 防御性清理', () => {
-  it('pump 结束后清除 streaming 标志', async () => {
+  it('流自然结束但未收到终态事件时清除 streaming 标志', async () => {
     const store = new StreamStore()
-    store['streams'].set('s1', {
-      phase: 'streaming',
-      messages: [{ id: 'm1', type: 'chat', content: '', chatResponse: 'test', streaming: true }],
-      lastSeq: 0,
-    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => sseResponse([{ type: 'chat_token', token: 'test', seq: 1 }])),
+    )
 
-    // 模拟一个立即结束的 Response
-    const mockResp = {
-      body: {
-        getReader: () => ({
-          read: vi.fn().mockResolvedValue({ done: true, value: undefined }),
-          releaseLock: vi.fn(),
-        }),
-      },
-    } as unknown as Response
-
-    await store['pump']('s1', mockResp)
+    await store.submit({ message: 'hi', api_key: 'k', user_id: 'u', session_id: 's1' })
 
     const state = store.getSnapshot('s1')
-    expect(state.messages[0].streaming).toBe(false)
+    const chat = state.messages.find((m) => m.type === 'chat')
+    expect(chat?.streaming).toBe(false)
     expect(state.phase).toBe('idle')
   })
 })

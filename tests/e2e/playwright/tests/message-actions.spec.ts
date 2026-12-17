@@ -54,25 +54,32 @@ test.describe('消息操作条（复制/重试/点赞/点踩）', () => {
     // 在 CI 布局下不稳定(timeline suite 两次红的历史根因之一)。
     await page.mouse.move(0, 0)
     await expect(last.getByTestId('message-actions')).toHaveCount(0)
+    // 等终态渲染落定（避免把流结束后的重排误读为 hover 引起的布局位移）
+    await page.waitForTimeout(500)
 
     // hover → 挂载四图标按钮,顺序固定;这是最后一段 agent 输出 → 含重试
     // toPass 包裹 hover+断言（issue #312）：hover-only 悬浮层的挂载与鼠标位置
     // 存在竞态（CI 慢机渲染滞后/滚动补偿移走指针）——重试竞态而不掩真回归
     // （UI 真坏时 toPass 预算内恒不满足仍红）
+    const heightBeforeHover = await last.evaluate((el) => el.offsetHeight)
     const lastActions = last.getByTestId('message-actions')
     await expect(async () => {
       await last.hover()
       await expect(lastActions.locator('button')).toHaveCount(4)
     }).toPass({ timeout: 15_000 })
+    // 悬浮操作条不占布局高度：hover 前后消息行布局高度不变（absolute 定位，无位移/空洞）
+    const heightAfterHover = await last.evaluate((el) => el.offsetHeight)
+    expect(heightAfterHover).toBe(heightBeforeHover)
     const labels = await lastActions.locator('button').evaluateAll((bs) =>
       bs.map((b) => b.getAttribute('aria-label')),
     )
     expect(labels).toEqual(['复制', '重试', '点赞', '点踩'])
-    await expect(lastActions.locator('button').nth(0).locator('i.fa-copy')).toBeVisible()
-    await expect(lastActions.locator('button').nth(1).locator('i.fa-redo')).toBeVisible()
-    await expect(lastActions.locator('button').nth(2).locator('i.fa-thumbs-up')).toBeVisible()
-    await expect(lastActions.locator('button').nth(3).locator('i.fa-thumbs-down')).toBeVisible()
+    // 图标化：每个按钮含一个图标元素且无可见文字标签
+    for (let i = 0; i < 4; i++) {
+      await expect(lastActions.locator('button').nth(i).locator('i')).toHaveCount(1)
+    }
     await expect(lastActions).not.toContainText('重新生成')
+    await expect(lastActions).not.toContainText('复制')
 
     // 4. 第二轮深度分析:最后一条仍含重试;更早的历史段 hover 无重试
     await startDeepAnalysis(page, '深度分析600519')

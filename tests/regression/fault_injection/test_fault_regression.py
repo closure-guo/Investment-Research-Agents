@@ -8,14 +8,12 @@
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 
 import pytest
 
 from finance_agent.citation import Claim, verify_claims
 from finance_agent.llm.output_guard import validate_deliverable_text
-from finance_agent.nodes import report as report_module
 from finance_agent.nodes.report import _format_trade_decision
 
 _SAMPLES = Path(__file__).parent / "samples"
@@ -73,10 +71,19 @@ class TestF2AlarmExposure:
         assert "价位校验" not in rendered
         assert "95" not in rendered
 
-    def test_render_chain_does_not_read_anomalies(self):
-        """结构护栏：渲染链源码不得读取 decision_price_anomalies（v2 修复的结构约束）。"""
-        source = inspect.getsource(report_module)
-        assert "decision_price_anomalies" not in source
+    def test_render_ignores_anomalies_without_mutating_decision(self):
+        """行为护栏：渲染只读决定内容，注入 anomalies 键既不外泄也不改写入参。"""
+        decision = {
+            "action": "watch",
+            "confidence": 0.55,
+            "reasoning": "多空证据大体均衡",
+            "decision_price_anomalies": ["价位校验报警: 95 元偏离快照价超 5%"],
+        }
+        snapshot = dict(decision)
+        rendered = _format_trade_decision(decision)
+        assert "价位校验" not in rendered
+        assert decision == snapshot
+        assert _format_trade_decision(decision) == rendered
 
 
 # ── F3 期次错位/同值撞车（v1 + 41.69% 实例，修复=add-period-key-citation-validation）──

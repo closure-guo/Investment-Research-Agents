@@ -79,13 +79,13 @@ describe('L2 前向记账面板（add-l2-forward-scorecard）', () => {
     mockFetch(forwardBody())
     render(<L2ForwardScorecardCard poolTier="main" />)
 
-    expect(screen.getByTestId('l2-forward-loading')).toBeTruthy()
-    await waitFor(() => expect(screen.getByTestId('l2-forward-summary')).toBeTruthy())
+    screen.getByTestId('l2-forward-loading')
+    await waitFor(() => screen.getByTestId('l2-forward-summary'))
 
     expect(screen.getByTestId('l2-forward-range').textContent).toContain('2026-12-01 ~ 2026-12-06')
     expect(screen.getByTestId('l2-forward-summary-top-random').textContent).toContain('3.500%')
     expect(screen.getByTestId('l2-forward-summary-rank-ic').textContent).toContain('0.035')
-    expect(screen.getByTestId('l2-forward-chart')).toBeTruthy()
+    screen.getByTestId('l2-forward-chart')
     expect(screen.getByTestId('l2-forward-caveats').querySelectorAll('li')).toHaveLength(5)
     // 累计超额曲线：两条序列，首点 = 当日 (top−random)/(top−universe) 的百分点
     const lastOption = capturedOptions[capturedOptions.length - 1]
@@ -115,7 +115,7 @@ describe('L2 前向记账面板（add-l2-forward-scorecard）', () => {
     )
     render(<L2ForwardScorecardCard poolTier="main" />)
 
-    await waitFor(() => expect(screen.getByTestId('l2-forward-empty')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('l2-forward-empty'))
     expect(screen.getByTestId('l2-forward-empty').textContent).toContain('样本积累中')
     expect(screen.queryByTestId('l2-forward-summary')).toBeNull()
   })
@@ -138,7 +138,7 @@ describe('L2 前向记账面板（add-l2-forward-scorecard）', () => {
     )
     render(<L2ForwardScorecardCard poolTier="main" />)
 
-    await waitFor(() => expect(screen.getByTestId('l2-forward-insufficient')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('l2-forward-insufficient'))
     expect(screen.getByTestId('l2-forward-insufficient').textContent).toContain('样本积累中（n=3）')
     expect(screen.queryByTestId('l2-forward-summary')).toBeNull()
     expect(screen.queryByTestId('l2-forward-chart')).toBeNull()
@@ -148,7 +148,7 @@ describe('L2 前向记账面板（add-l2-forward-scorecard）', () => {
     mockFetch({ detail: 'boom' }, 500)
     render(<L2ForwardScorecardCard poolTier="main" />)
 
-    await waitFor(() => expect(screen.getByTestId('l2-forward-error')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('l2-forward-error'))
     expect(screen.queryByTestId('l2-forward-empty')).toBeNull()
   })
 

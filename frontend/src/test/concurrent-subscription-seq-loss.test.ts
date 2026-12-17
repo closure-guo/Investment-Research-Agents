@@ -12,39 +12,48 @@
  *
  * 修复：resumeStream 启动前中断已有活跃订阅（state.abort.abort()），保证同一会话
  * 同一时刻只有一条订阅消费 lastSeq。
+ *
+ * 本测试驱动真实 StreamStore（fetch 返回受控 SSE 流），不再在测试内实现订阅模型。
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { StreamStore } from '../stores/streamStore'
 
-class SharedStreamState {
-  lastSeq = 0
-  abort: AbortController | null = null
+interface ControlledSse {
+  response: Response
+  send: (ev: object) => void
+  close: () => void
 }
 
-/** 一条 SSE 订阅：按 seq 去重消费（与 App.tsx 去重逻辑同构）。 */
-function consumeEvents(
-  state: SharedStreamState,
-  abort: AbortController,
-  events: Array<{ seq: number; token: string }>,
-): string[] {
-  const accepted: string[] = []
-  for (const ev of events) {
-    // abort 后停止消费（与 App.tsx 的 signal.aborted 检查同构）
-    if (abort.signal.aborted) break
-    if (ev.seq <= state.lastSeq) continue
-    state.lastSeq = ev.seq
-    accepted.push(ev.token)
+/** 受控 SSE 响应：测试按需推送事件；signal abort 时以 AbortError 终止 reader（与真实 fetch 一致）。 */
+function controlledSse(signal?: AbortSignal): ControlledSse {
+  const encoder = new TextEncoder()
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c
+      const abort = () => {
+        try {
+          c.error(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+        } catch {
+          // 流已关闭
+        }
+      }
+      if (signal?.aborted) abort()
+      else signal?.addEventListener('abort', abort, { once: true })
+    },
+  })
+  return {
+    response: new Response(stream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }),
+    send(ev: object) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`))
+    },
+    close() {
+      controller.close()
+    },
   }
-  return accepted
-}
-
-/** 模拟 resumeStream 的启动：中断已有活跃订阅后再建立自己的订阅。 */
-function startResumeSubscription(state: SharedStreamState): AbortController {
-  if (state.abort && !state.abort.signal.aborted) {
-    state.abort.abort()
-  }
-  const ctrl = new AbortController()
-  state.abort = ctrl
-  return ctrl
 }
 
 const ALL_EVENTS = [
@@ -59,42 +68,126 @@ const ALL_EVENTS = [
 ]
 const EXPECTED = '中环海陆（301040）'
 
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+function chatText(store: StreamStore): string {
+  return store
+    .getSnapshot('s1')
+    .messages.filter((m) => m.type === 'chat')
+    .map((m) => m.chatResponse ?? '')
+    .join('')
+}
+
 describe('SSE 订阅并发与 lastSeq', () => {
-  it('resumeStream 启动前中断旧订阅：单一活跃订阅消费全部 token 不丢失', () => {
-    const state = new SharedStreamState()
+  it('resume 启动前中断旧订阅：从已消费的 after_seq 续传，全部 token 不丢失', async () => {
+    const store = new StreamStore()
+    let analyzeStream: ControlledSse | null = null
+    let resumeStream: ControlledSse | null = null
+    let analyzeSignal: AbortSignal | undefined
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url === '/api/analyze') {
+        analyzeSignal = init?.signal ?? undefined
+        analyzeStream = controlledSse(analyzeSignal)
+        return analyzeStream.response
+      }
+      if (url.startsWith('/api/sessions/s1/stream')) {
+        resumeStream = controlledSse(init?.signal ?? undefined)
+        return resumeStream.response
+      }
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
 
-    // 实时流建立订阅并消费前 4 个事件（seq 1..4）
-    const realtimeCtrl = new AbortController()
-    state.abort = realtimeCtrl
-    const fromRealtime = consumeEvents(state, realtimeCtrl, ALL_EVENTS.slice(0, 4))
-    expect(fromRealtime.join('')).toBe('中环海陆')
+    const submitPromise = store.submit({
+      query: '分析',
+      api_key: 'k',
+      user_id: 'u',
+      analysis_type: 'comprehensive',
+      session_id: 's1',
+    })
+    await vi.waitFor(() => expect(analyzeStream).not.toBeNull())
+    for (const ev of ALL_EVENTS.slice(0, 4)) {
+      analyzeStream!.send({ type: 'chat_token', token: ev.token, seq: ev.seq })
+    }
+    await vi.waitFor(() => expect(store.getSnapshot('s1').lastSeq).toBe(4))
+    expect(chatText(store)).toBe('中环海陆')
 
-    // resume 启动：中断旧订阅（关键修复），从 after_seq=lastSeq 续传剩余事件
-    const resumeCtrl = startResumeSubscription(state)
-    expect(realtimeCtrl.signal.aborted).toBe(true)
+    // resume 启动：中断旧订阅，从 after_seq=4 续传剩余事件
+    const resumePromise = store.resume('s1')
+    await vi.waitFor(() => expect(resumeStream).not.toBeNull())
+    expect(analyzeSignal?.aborted).toBe(true)
+    const resumeCall = fetchMock.mock.calls.find(([u]) =>
+      String(u).includes('/api/sessions/s1/stream'),
+    )
+    expect(String(resumeCall?.[0])).toContain('after_seq=4')
 
-    const remaining = ALL_EVENTS.filter(e => e.seq > state.lastSeq)
-    const fromResume = consumeEvents(state, resumeCtrl, remaining)
+    for (const ev of ALL_EVENTS.slice(4)) {
+      resumeStream!.send({ type: 'chat_token', token: ev.token, seq: ev.seq })
+    }
+    resumeStream!.send({ type: 'done', seq: 9 })
+    resumeStream!.close()
+    await resumePromise
+    await submitPromise
 
-    const rendered = [...fromRealtime, ...fromResume].join('')
-    expect(rendered).toBe(EXPECTED)
+    const snap = store.getSnapshot('s1')
+    expect(chatText(store)).toBe(EXPECTED)
+    expect(snap.lastSeq).toBe(9)
+    expect(snap.messages.filter((m) => m.type === 'chat').every((m) => !m.streaming)).toBe(true)
   })
 
-  it('旧订阅被中断后不再消费事件，不会与新订阅争抢 lastSeq', () => {
-    const state = new SharedStreamState()
-    const realtimeCtrl = new AbortController()
-    state.abort = realtimeCtrl
+  it('旧订阅被中断后不再消费事件，不会与新订阅争抢 lastSeq', async () => {
+    const store = new StreamStore()
+    let analyzeStream: ControlledSse | null = null
+    let resumeStream: ControlledSse | null = null
+    let analyzeSignal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString()
+        if (url === '/api/analyze') {
+          analyzeSignal = init?.signal ?? undefined
+          analyzeStream = controlledSse(analyzeSignal)
+          return analyzeStream.response
+        }
+        if (url.startsWith('/api/sessions/s1/stream')) {
+          resumeStream = controlledSse(init?.signal ?? undefined)
+          return resumeStream.response
+        }
+        throw new Error(`unexpected fetch: ${url}`)
+      }),
+    )
 
-    // resume 启动即中断实时流
-    const resumeCtrl = startResumeSubscription(state)
+    const submitPromise = store.submit({
+      query: '分析',
+      api_key: 'k',
+      user_id: 'u',
+      analysis_type: 'comprehensive',
+      session_id: 's1',
+    })
+    await vi.waitFor(() => expect(analyzeStream).not.toBeNull())
 
-    // 被中断的实时流即使还有事件到达，也不再消费（不推进 lastSeq）
-    const fromAbortedRealtime = consumeEvents(state, realtimeCtrl, ALL_EVENTS)
-    expect(fromAbortedRealtime).toEqual([])
-    expect(state.lastSeq).toBe(0)
+    // 尚未消费任何事件时 resume 启动：旧订阅立即被中断
+    const resumePromise = store.resume('s1')
+    await vi.waitFor(() => expect(resumeStream).not.toBeNull())
+    expect(analyzeSignal?.aborted).toBe(true)
+
+    // 旧订阅的流已被 AbortError 终止：迟到的 token 不可能再推进 lastSeq
+    expect(() => analyzeStream!.send({ type: 'chat_token', token: '旧', seq: 1 })).toThrow()
+    expect(store.getSnapshot('s1').lastSeq).toBe(0)
 
     // 新订阅完整消费全部 token
-    const fromResume = consumeEvents(state, resumeCtrl, ALL_EVENTS)
-    expect(fromResume.join('')).toBe(EXPECTED)
+    for (const ev of ALL_EVENTS) {
+      resumeStream!.send({ type: 'chat_token', token: ev.token, seq: ev.seq })
+    }
+    resumeStream!.send({ type: 'done', seq: ALL_EVENTS.length + 1 })
+    resumeStream!.close()
+    await resumePromise
+    await submitPromise
+
+    expect(chatText(store)).toBe(EXPECTED)
+    expect(store.getSnapshot('s1').lastSeq).toBe(ALL_EVENTS.length + 1)
   })
 })

@@ -104,7 +104,7 @@ class TestStartGating:
 
 class TestStop:
     def test_stop_none_safe(self):
-        stop_scheduler(None)  # 不抛异常
+        assert stop_scheduler(None) is None  # None 安全：no-op 不抛异常
 
     def test_stop_calls_shutdown(self):
         sched = MagicMock()
@@ -125,8 +125,10 @@ class TestJobIsolation:
         with patch(
             "finance_agent.outcome.scheduler.settle_open_predictions",
             side_effect=RuntimeError("boom"),
-        ):
-            job_fn()  # 不抛异常
+        ) as mock_settle:
+            assert job_fn() is None  # 不抛异常
+        assert mock_settle.call_count == 3
+        assert mock_sleep.call_count == 2
 
 
 class TestJobRetry:
@@ -202,63 +204,10 @@ class TestCohortJobRegistration:
         mock_sched_cls.return_value = sched
         assert start_scheduler() is sched
         ids = [call.kwargs.get("id") for call in sched.add_job.call_args_list]
-        assert len(ids) == 35, (
-            ids
-        )  # 32 日批/月批 + 1 个一次性启动补跑 job（ops_catch_up_once，非 JOB_IDS 成员）
-        # 31→34：+paper_execute_microcap(16:12)/paper_settle_microcap(16:24)/auto_pool_analysis_microcap(16:47)
-        # （小票执行/结算/池自动分析接线，add-microcap-lane-analysis T6）
-        # 6→8：+factor_decay_monitor(1) +paper_settle_daily(12)；8→9：+screening_daily；
-        # 9→10：+paper_execute_daily（执行链日批接线）；
-        # 10→12：+memory_extract_monthly +factor_proposal_monthly（月批接线）；
-        # 12→13：+factor_builtin_register（内置因子注册接线）；
-        # 13→14：+factor_harvest_daily（收割桥接线；本集合漏项与注册面同步漏过，
-        # 真源守护见 TestSchedulerRegistryMirror）；
-        # 14→15：+regime_daily（拥挤度日批接线，add-crowding-regime-positioning）
-        # 15→18：+earnings_fetch_daily/earnings_triage_daily/event_settle_daily
-        # （业绩预告事件线接线，add-event-driven-lane）；
-        # 18→19：+microcap_screening_daily（小票通道接线，add-microcap-lane-guardrails）；
-        # 19→20：+cb_daily（转债日批接线，add-convertible-bond-coverage，16:50）
-        # 20→23：+research_reports_daily/rating_changes_daily/earnings_forecasts_daily
-        # （研报数据面三 job，add-research-report-dataplane，16:52/16:54/16:56）
-        # 23→27：+research_report_inbox_daily（16:58）+analyst_claim_settle_daily（17:00）
-        # +auto_pool_analysis_daily（16:22）+daily_brief_daily（20:30）
+        # 注册面真源 = JOB_IDS（+ 一次性启动补跑 job）；不维护手写魔数/手写集合
+        assert set(ids) - {CATCH_UP_JOB_ID} == set(JOB_IDS)
+        assert len(ids) == len(JOB_IDS) + 1
         assert ids[-2:] == ["cohort_batch", "daily_brief_daily"]
-        assert set(ids) - {CATCH_UP_JOB_ID} == {
-            "decision_settle_daily",
-            "paper_execute_daily",
-            "paper_execute_microcap",
-            "paper_settle_daily",
-            "auto_pool_analysis_daily",
-            "paper_settle_microcap",
-            "daily_marking",
-            "metrics_snapshot",
-            "integrity_check",
-            "cohort_batch",
-            "daily_brief_daily",
-            "market_snapshot_daily",
-            "regime_daily",
-            "screening_daily",
-            "factor_decay_monitor",
-            "factor_builtin_register",
-            "factor_harvest_daily",
-            "memory_extract_monthly",
-            "factor_proposal_monthly",
-            "earnings_fetch_daily",
-            "earnings_triage_daily",
-            "event_settle_daily",
-            "microcap_screening_daily",
-            "auto_pool_analysis_microcap",
-            "cb_daily",
-            "research_reports_daily",
-            "rating_changes_daily",
-            "earnings_forecasts_daily",
-            "research_report_inbox_daily",
-            "analyst_claim_settle_daily",
-            "foreign_broker_news_daily",
-            "factor_revival_daily",
-            "factor_diagnostics_daily",
-            "l2_forward_scorecard_daily",
-        }
 
     @patch.dict(os.environ, {"TESTING": "", "DECISION_SETTLE_ENABLED": "1"})
     @patch("finance_agent.outcome.scheduler.BackgroundScheduler")
@@ -371,8 +320,10 @@ class TestCohortJobIsolation:
         with patch(
             "finance_agent.outcome.scheduler.run_cohort_batch",
             side_effect=RuntimeError("boom"),
-        ):
-            job_fn()  # 不抛异常
+        ) as mock_run:
+            assert job_fn() is None  # 不抛异常
+        assert mock_run.call_count == 3
+        assert mock_sleep.call_count == 2
 
     @patch.dict(os.environ, _GATE_ON)
     @patch("finance_agent.outcome.scheduler.BackgroundScheduler")
@@ -562,19 +513,7 @@ class TestMisfireHardening:
         mock_sched_cls.return_value = sched
         start_scheduler()
         ids = [call.kwargs.get("id") for call in sched.add_job.call_args_list]
-        assert len(ids) == 35, (
-            ids
-        )  # 32 日批/月批 + 1 个一次性启动补跑 job（须同样带 misfire/coalesce）
-        # 31→34：+paper_execute_microcap(16:12)/paper_settle_microcap(16:24)/auto_pool_analysis_microcap(16:47)
-        # （add-microcap-lane-analysis T6）
-        # 29→30：+factor_revival_daily（拒绝池复苏日批，add-rejected-factor-revival，17:10）
-        # 6→8：+factor_decay_monitor(1) +paper_settle_daily(12)；8→9：+screening_daily；
-        # 9→10：+paper_execute_daily（执行链日批接线）；
-        # 10→12：+memory_extract_monthly +factor_proposal_monthly（月批接线）；
-        # 12→13：+factor_builtin_register（内置因子注册接线）；
-        # 13→14：+factor_harvest_daily（收割桥接线）；
-        # 14→15：+regime_daily（拥挤度日批接线）；15→18：+事件线三件（add-event-driven-lane）；
-        # 18→19：+microcap_screening_daily（小票通道）；19→20：+cb_daily（转债日批，16:50）
+        assert len(ids) == len(JOB_IDS) + 1  # + 一次性启动补跑 job
         for call in sched.add_job.call_args_list:
             job_id = call.kwargs.get("id")
             assert call.kwargs.get("misfire_grace_time") == 3600, job_id

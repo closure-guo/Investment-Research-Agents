@@ -104,8 +104,8 @@ describe('quick 模式警告 toast（fix-analysis-ux-polish）', () => {
   })
 
   it('toast 以 fixed 顶部呈现（z-index 高于 header/输入栏）且 3 秒自动消失', { timeout: 20000 }, async () => {
-    // 经可驱动的 409 路径触发 showWarning（与「该会话正在生成中」共用同一 toast 容器/样式；
-    // 运行中拦截主层 = runtime 状态判定，见上一组用例与 quickThreadGuards.test.tsx）
+    // 经真实可达的 422 错误路径触发 showWarning（quick 通道无 409；与「该会话正在生成中」
+    // 共用同一 toast 容器/样式；运行中拦截主层 = runtime 状态判定，见上一组用例）
     const s1Meta = { session_id: 's1', stock_code: '', stock_name: '', display_name: '会话一', status: 'completed', created_at: '2026-07-01T00:00:00Z', duration_ms: 0 }
     const s1Detail = { ...s1Meta, session_type: 'chat', report_markdown: '', chart_data: {}, analyst_reports: {}, agent_process: {}, analyst_summaries: {}, chat_history: [], pipeline_snapshot: null }
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -115,7 +115,7 @@ describe('quick 模式警告 toast（fix-analysis-ux-polish）', () => {
       }
       if (url === '/api/sessions/s1') return new Response(JSON.stringify(s1Detail), { status: 200 })
       if (url === '/api/llm-config') return new Response(JSON.stringify({ model: '', base_url: '', thinking: 'enabled' }), { status: 200 })
-      if (url === '/api/agui/quick') return new Response(JSON.stringify({ detail: 'session_busy' }), { status: 409 })
+      if (url === '/api/agui/quick') return new Response(JSON.stringify({ detail: 'messages must contain a user message' }), { status: 422 })
       return new Response('{}', { status: 404 })
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -127,13 +127,13 @@ describe('quick 模式警告 toast（fix-analysis-ux-polish）', () => {
 
     const input = screen.getByPlaceholderText(/输入问题/)
     await act(async () => {
-      fireEvent.change(input, { target: { value: '触发 409' } })
+      fireEvent.change(input, { target: { value: '触发 422' } })
       fireEvent.click(screen.getByTestId('send-button'))
     })
 
     // toast 呈现：fixed 顶部、z-index 高于 header(z-50)/输入栏(z-40)
     await waitFor(() => {
-      const toast = screen.getByText(/HTTP 409/)
+      const toast = screen.getByText(/HTTP 422/)
       expect(toast.className).toContain('fixed')
       expect(toast.className).toContain('top-16')
       expect(toast.className).toContain('z-[60]')
@@ -141,7 +141,7 @@ describe('quick 模式警告 toast（fix-analysis-ux-polish）', () => {
 
     // 3 秒后自动消失
     await waitFor(
-      () => expect(screen.queryByText(/HTTP 409/)).not.toBeInTheDocument(),
+      () => expect(screen.queryByText(/HTTP 422/)).not.toBeInTheDocument(),
       { timeout: 4500 },
     )
   })

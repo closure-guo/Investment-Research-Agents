@@ -235,9 +235,12 @@ def test_agent_keeps_collecting_while_supervisor_stopped(tmp_path, monkeypatch):
     assert snap2["collected_at_epoch"] > snap1["collected_at_epoch"]
 
 
-def test_tick_lock_is_context_manager(tmp_path):
+def test_tick_lock_is_context_manager(tmp_path, monkeypatch):
+    fake = _FakeFcntl()
+    monkeypatch.setattr(agent, "fcntl", fake)
     with agent.tick_lock(tmp_path):
-        pass
+        assert fake.held is True
+    assert fake.held is False
 
 
 # ── ensure_daemon / set_intent ──
@@ -348,10 +351,11 @@ def test_singleton_lock_rejects_second_holder(tmp_path, monkeypatch):
 
 
 def test_tick_lock_timeout_degrades_instead_of_hanging(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent, "fcntl", _FakeFcntl(busy_on_exclusive=True))
+    fake = _FakeFcntl(busy_on_exclusive=True)
+    monkeypatch.setattr(agent, "fcntl", fake)
     monkeypatch.setattr(agent.time, "sleep", lambda s: None)
     with agent.tick_lock(tmp_path, timeout_s=0.01):  # 抢不到 → 告警后继续（不抛错）
-        pass
+        assert fake.held is False
 
 
 def test_main_reconcile_once_exit_codes(tmp_path, monkeypatch):

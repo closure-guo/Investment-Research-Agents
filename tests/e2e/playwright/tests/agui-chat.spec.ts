@@ -107,8 +107,8 @@ test.describe('AG-UI quick 通道对话流（assistant-ui Thread 渲染）', () 
     await expect(historyEntry).toHaveCount(1)
     await expect(historyEntry).toContainText('增量累积')
 
-    // user 历史气泡（MessageItem 路径，.msg-user）恰好一次
-    const userHistory = page.locator('.msg-user', { hasText: message })
+    // user 历史气泡（MessageItem 路径）恰好一次
+    const userHistory = page.getByTestId('history-user-message').filter({ hasText: message })
     await expect(userHistory).toHaveCount(1)
 
     // Thread 重挂载后为空壳：本 mount 无新 run，历史不经 Thread 二次渲染

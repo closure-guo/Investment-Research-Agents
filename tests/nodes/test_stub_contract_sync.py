@@ -44,7 +44,8 @@ _EXPECTED_MODEL = {
 def test_stub_payload_matches_node_model(node_name: str, model: type) -> None:
     """stub 载荷必须能被对应节点的模型校验通过（契约漂移即红）。"""
     payload = json.loads(_stub_pipeline_answer(node_name))
-    model.model_validate(payload)
+    parsed = model.model_validate(payload)
+    assert isinstance(parsed, model)
 
 
 def test_stub_watch_carries_inaction_rationale_and_triggers():

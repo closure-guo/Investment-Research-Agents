@@ -86,6 +86,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => (
 // 思考段（REASONING_MESSAGE_* → reasoning part）：弱化色块呈现
 const ReasoningBlock: ReasoningMessagePartComponent = ({ text }) => (
   <div
+    data-testid="agui-reasoning-block"
     className="text-xs leading-relaxed whitespace-pre-wrap rounded-lg px-3 py-2 mb-2"
     style={{ color: 'var(--text-tertiary)', background: 'var(--bg-overlay-l1)' }}
   >

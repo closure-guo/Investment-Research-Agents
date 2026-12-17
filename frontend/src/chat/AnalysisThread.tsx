@@ -47,6 +47,7 @@ export function extractComposerText(message: AppendMessage): string {
 function AssistantAvatar({ bg }: { bg?: string }) {
   return (
     <div
+      data-testid="assistant-avatar"
       className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1"
       style={{ background: bg ?? 'var(--bg-brand)' }}
     >
@@ -157,7 +158,7 @@ const dataPartsComponents = {
 const UserMessage = () => (
   <div className="flex justify-end animate-slide-in">
     <div className="max-w-[85%] md:max-w-[75%]">
-      <div className="msg-user rounded-2xl rounded-tr-sm px-5 py-3 text-sm leading-relaxed" style={{ color: 'var(--text-onbrand)' }}>
+      <div data-testid="history-user-message" className="msg-user rounded-2xl rounded-tr-sm px-5 py-3 text-sm leading-relaxed" style={{ color: 'var(--text-onbrand)' }}>
         <MessagePrimitive.Parts components={{ Text: ({ text }) => <span>{text}</span> }} />
       </div>
     </div>

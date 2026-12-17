@@ -77,7 +77,8 @@ class TestCreatedAtNormalization:
         ts = sessions[0]["created_at"]
         from datetime import datetime
 
-        datetime.fromisoformat(ts)  # 不抛异常即合法
+        assert isinstance(ts, str) and ts
+        assert datetime.fromisoformat(ts).year >= 2020
 
 
 class TestBadDataMigration:

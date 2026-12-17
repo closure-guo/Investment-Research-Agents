@@ -632,11 +632,11 @@ def _make_run_deep_analysis(
         )
         from finance_agent.harness import ActionType, StreamEvent, ToolResult
         from finance_agent.pipeline_runner import (
-            PIPELINE_TIMEOUT_DEFAULT_SECONDS,
             _current_node,
             _progress,
             apply_node_event,
             build_layer_tree,
+            resolve_pipeline_timeout,
         )
         from finance_agent.sessions import lifecycle as _lifecycle
         from finance_agent.stream_registry import registry
@@ -651,9 +651,7 @@ def _make_run_deep_analysis(
         _track_snapshot = bool(session_id)
         # 管线全局超时（环境变量可配置，默认 2400s = 40 分钟；
         # raise-pipeline-timeout-default delta：600s 与 LLM 端点耗时方差不匹配）
-        pipeline_timeout = float(
-            os.environ.get("PIPELINE_TIMEOUT_SECONDS", str(PIPELINE_TIMEOUT_DEFAULT_SECONDS))
-        )
+        pipeline_timeout = resolve_pipeline_timeout()
         # 停滞看门狗阈值（update-pipeline-stall-watchdog）：调用期读 env（E2E 注入纪律）
         stall_timeout = pipeline_watchdog.stall_timeout_seconds()
         _tree: list[dict] = build_layer_tree() if _track_snapshot else []

@@ -270,9 +270,36 @@ test('因子信号状态卡：可见并如实披露样本进度口径', async ({
   const card = page.getByTestId('factor-signal-card')
   await expect(card).toBeVisible({ timeout: 15_000 })
   await expect(card).toContainText('因子信号状态')
-  // 因子库在 E2E 独立库中由 factor-library.spec 串行重置：空态与逐因子进度都是诚实状态，
-  // 断言口径存在（不锁定具体样本数，避免跨 spec 共享库串扰造成假红）。
-  await expect(card).toContainText(/无 active 因子|IC 样本不足|全部 active 因子 IC 样本达标/)
+
+  // 因子库在 E2E 独立库中由 factor-library.spec 重置：状态取决于真实库内容。
+  // 从同一真实接口读取 factor_signal，按读数逐项核对 UI 渲染（不锁定具体样本数）。
+  const poolResp = await request.get(`${apiBase()}/api/screening/pool`)
+  expect(poolResp.ok()).toBeTruthy()
+  const signal = ((await poolResp.json()) as {
+    factor_signal: {
+      reason: string
+      min_samples: number
+      expected_factor_mode_date: string | null
+      factors: Array<{ id: number; ic_samples: number; eligible: boolean }>
+    }
+  }).factor_signal
+  await expect(card).toContainText(signal.reason)
+  if (signal.factors.length === 0) {
+    await expect(card.getByTestId('factor-signal-empty')).toHaveText(signal.reason)
+    return
+  }
+  for (const factor of signal.factors) {
+    const row = card.getByTestId(`factor-signal-${factor.id}`)
+    await expect(row).toContainText(`${factor.ic_samples}/${signal.min_samples}`)
+    await expect(row).toContainText(factor.eligible ? '已达标' : '未达标')
+  }
+  if (signal.factors.every((factor) => factor.eligible)) {
+    await expect(card.getByTestId('factor-signal-ok')).toBeVisible()
+  } else if (signal.expected_factor_mode_date) {
+    await expect(card.getByTestId('factor-signal-expected')).toContainText(
+      signal.expected_factor_mode_date,
+    )
+  }
 })
 
 const MICROCAP_DATE = '2026-10-16'

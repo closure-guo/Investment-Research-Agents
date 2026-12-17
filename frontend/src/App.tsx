@@ -999,8 +999,8 @@ export default function App() {
           <>
             {/* Header */}
             <header
-              className="fixed top-0 right-0 z-50 flex items-center justify-between px-6 py-3 transition-[left] duration-200 ease-out"
-              style={{ left: leftInset, background: 'var(--bg-base-default)' }}
+              className="fixed top-0 right-0 z-50 flex items-center justify-between px-6 py-3"
+              style={{ left: leftInset, background: 'var(--bg-base-default)', transition: 'left 200ms ease-out' }}
             >
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ background: 'var(--bg-brand)' }}>
@@ -1029,7 +1029,7 @@ export default function App() {
               onSubmit={handleComposerSubmit}
               onCancel={stopGeneration}
             >
-              <div className="fixed top-0 bottom-0 right-0 transition-[left] duration-200 ease-out" style={{ left: leftInset }} data-testid="thread-main">
+              <div className="fixed top-0 bottom-0 right-0" style={{ left: leftInset, transition: 'left 200ms ease-out' }} data-testid="thread-main">
                 <ThreadMessages
                   onRegenerate={handleRegenerate}
                   onOpenReport={(msg) => dispatchUi({ type: 'openPanel', message: msg })}
@@ -1373,6 +1373,7 @@ function AppSidebar({ sessions, currentSessionId, onSelect, onDelete, onRename, 
               ) : (
                 <>
                   <div
+                    data-testid="session-name"
                     className="text-sm truncate flex items-center gap-1.5"
                     style={{ color: 'var(--text-default)' }}
                     onDoubleClick={e => {
@@ -1744,6 +1745,8 @@ export function ThinkingBanner({ content, streaming, title, embedded = false }: 
   return (
     <div className={embedded ? '' : 'mb-3'}>
       <button
+        type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
         className="w-full flex items-center gap-2 px-3 py-2 rounded-lg transition-colors text-left"
         style={{ background: embedded ? 'transparent' : 'var(--bg-overlay-l1)' }}
@@ -1966,7 +1969,7 @@ export function PipelineCard({ msg }: { msg: UIMessage }) {
     <div className="flex justify-start animate-slide-in">
       <div className="max-w-[95%] md:max-w-[90%] w-full">
         <div className="flex items-start gap-3">
-          <div className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1" style={{ background: 'var(--bg-brand)' }}>
+          <div data-testid="assistant-avatar" className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1" style={{ background: 'var(--bg-brand)' }}>
             <i className="fas fa-robot text-white text-xs"></i>
           </div>
           <div className="msg-system rounded-xl rounded-tl-sm overflow-hidden flex-1">
@@ -2055,7 +2058,12 @@ export function PipelineCard({ msg }: { msg: UIMessage }) {
                 {Object.entries(msg.nodeTimelines).map(([node, items]) => (
                   <div key={node} className="mb-2">
                     {node && (
-                      <div className="text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                      <div
+                        data-testid="pipeline-node-group-title"
+                        data-node={node}
+                        className="text-xs font-semibold mb-1"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
                         {nodeDisplayName(node)}
                       </div>
                     )}
@@ -2235,7 +2243,7 @@ export function ReportCard({ msg, variant = 'inline', onOpenPanel }: {
     <div className="flex justify-start animate-slide-in">
       <div className="max-w-[95%] md:max-w-[90%] w-full">
         <div className="flex items-start gap-3">
-          <div className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1" style={{ background: 'var(--bg-brand)' }}>
+          <div data-testid="assistant-avatar" className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1" style={{ background: 'var(--bg-brand)' }}>
             <i className="fas fa-robot text-white text-xs"></i>
           </div>
           <div className="msg-system rounded-xl rounded-tl-sm overflow-hidden flex-1">
@@ -2535,8 +2543,8 @@ export function ChatInputBar({ onSend, leftInset, mode, setMode, capability, onN
 
   return (
     <div
-      className="fixed bottom-0 right-0 z-40 px-4 pb-4 pt-2 transition-[left] duration-200 ease-out"
-      style={{ left: leftInset, background: 'linear-gradient(to top, var(--bg-base-default) 80%, transparent)' }}
+      className="fixed bottom-0 right-0 z-40 px-4 pb-4 pt-2"
+      style={{ left: leftInset, background: 'linear-gradient(to top, var(--bg-base-default) 80%, transparent)', transition: 'left 200ms ease-out' }}
     >
       <div className="max-w-3xl mx-auto">
         <div className="glass-input rounded-2xl p-2">

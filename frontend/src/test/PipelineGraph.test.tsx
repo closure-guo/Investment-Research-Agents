@@ -27,9 +27,9 @@ function runTree(events: Parameters<typeof applyNodeEvent>[1][]): LayerNode[] {
 describe('PipelineGraph', () => {
   it('渲染全部节点（抽样校验）且 pending 节点带状态标记', () => {
     render(<PipelineGraph tree={buildLayerTree()} startCounts={{}} onViewDetails={() => {}} />)
-    expect(screen.getByTestId('graph-node-fundamental_analyst')).toBeDefined()
-    expect(screen.getByTestId('graph-node-trader')).toBeDefined()
-    expect(screen.getByTestId('graph-node-fund_manager')).toBeDefined()
+    screen.getByTestId('graph-node-fundamental_analyst')
+    screen.getByTestId('graph-node-trader')
+    screen.getByTestId('graph-node-fund_manager')
     expect(screen.getByTestId('graph-node-fundamental_analyst').getAttribute('data-status')).toBe('pending')
   })
 
@@ -60,7 +60,7 @@ describe('PipelineGraph', () => {
     ])
     render(<PipelineGraph tree={tree} startCounts={{}} onViewDetails={onViewDetails} />)
     fireEvent.click(screen.getByTestId('graph-node-fundamental_analyst'))
-    expect(screen.getByTestId('graph-details-card')).toBeDefined()
+    screen.getByTestId('graph-details-card')
     expect(screen.getByTestId('graph-details-card').textContent).toContain('基本面：中性')
     fireEvent.click(screen.getByTestId('graph-details-view'))
     expect(onViewDetails).toHaveBeenCalledWith('layer1')
@@ -98,7 +98,7 @@ describe('PipelineGraph 边渲染（声明式 handles，不依赖 RO 测量）',
 describe('PipelineGraph 缩放控件（add-pipeline-graph-zoom-controls）', () => {
   it('右下角渲染放大/缩小/重置三控件，无障碍命名正确且点击不抛错', () => {
     render(<PipelineGraph tree={buildLayerTree()} startCounts={{}} onViewDetails={() => {}} />)
-    expect(screen.getByTestId('graph-zoom-controls')).toBeDefined()
+    screen.getByTestId('graph-zoom-controls')
     expect(screen.getByTestId('graph-zoom-in').getAttribute('aria-label')).toBe('放大')
     expect(screen.getByTestId('graph-zoom-out').getAttribute('aria-label')).toBe('缩小')
     expect(screen.getByTestId('graph-zoom-reset').getAttribute('aria-label')).toBe('重置')

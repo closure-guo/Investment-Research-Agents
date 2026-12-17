@@ -282,15 +282,25 @@ test('一键补跑：走既有补跑通道并按端点返回如实收敛（终�
   await runButton.click()
   const resp = await responsePromise
 
-  // 两态都合法（integrity_check 依赖 sessions 库表存在；本 spec 不造 track_record 表），
-  // 但界面必须如实：202 → 该任务今日已有终态运行行（成功/失败徽章）；非 2xx → 原因逐字可见。
+  // 端点契约：202=补跑完成（界面徽章应为成功），否则只允许 409（已运行/cohort 关闭）
+  // 或 500（run_failed）；界面必须逐字反映具体拒绝/失败原因。
+  const notice = page.getByTestId('ops-job-notice-integrity_check')
   if (resp.status() === 202) {
     const badge = page.getByTestId('page-shell-batch-integrity_check').getByTestId('status-badge')
-    await expect(badge).toHaveAttribute('data-status', /^(active|failed)$/, { timeout: 15_000 })
-    await expect(badge).toHaveText(/^(成功|失败)$/)
+    await expect(badge).toHaveAttribute('data-status', 'active', { timeout: 15_000 })
+    await expect(badge).toHaveText('成功')
   } else {
-    expect(resp.status()).toBeGreaterThanOrEqual(400)
-    await expect(page.getByTestId('ops-job-notice-integrity_check')).toBeVisible({ timeout: 15_000 })
+    expect([409, 500]).toContain(resp.status())
+    const body = (await resp.json().catch(() => ({}))) as { detail?: string }
+    const detail = body.detail ?? `HTTP ${resp.status()}`
+    const expectedNotice =
+      resp.status() === 409 && detail === 'already_running'
+        ? '该任务已在运行（手动与定时互斥，未启动第二个实例）'
+        : resp.status() === 409 && detail === 'cohort_disabled'
+          ? 'cohort 开关未开启，手动跑批被拒绝（零 LLM 调用）'
+          : detail
+    await expect(notice).toBeVisible({ timeout: 15_000 })
+    await expect(notice).toHaveText(expectedNotice)
   }
 })
 

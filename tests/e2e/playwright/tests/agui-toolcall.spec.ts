@@ -90,7 +90,7 @@ test.describe('AG-UI quick 通道带工具调用 run', () => {
     const assistantMsgs = page.getByTestId('agui-assistant-message')
     await expect(assistantMsgs).toHaveCount(2, { timeout: 20_000 })
     await expect(assistantMsgs.nth(0)).toContainText('增量累积')
-    await expect(assistantMsgs.nth(1)).toBeAttached()
+    await expect(assistantMsgs.nth(1)).toContainText('增量累积', { timeout: 20_000 })
     await expect(page.getByTestId('agui-user-message').filter({ hasText: '第一问' })).toBeVisible()
 
     // 后端落库核验（经 API 只读校验）：第二轮请求必须携带第一问历史——

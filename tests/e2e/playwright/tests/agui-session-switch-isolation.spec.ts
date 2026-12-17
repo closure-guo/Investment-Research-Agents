@@ -85,7 +85,7 @@ test.describe('快速模式会话切换内容隔离（issue #30 验收）', () =
     // 两路径下 A 内容同一断言。
     const histA = page.getByTestId('stream-output').filter({ hasText: STUB_ANSWER })
     await expect(histA.first()).toBeVisible({ timeout: 30_000 })
-    await expect(page.locator('.msg-user', { hasText: MSG_A1 })).toHaveCount(1)
+    await expect(page.getByTestId('history-user-message').filter({ hasText: MSG_A1 })).toHaveCount(1)
     // 隔离断言①：A 视图中 MUST NOT 出现 C 的消息
     await expect(page.getByTestId('thread-main')).not.toContainText(MSG_C1)
 
@@ -102,7 +102,9 @@ test.describe('快速模式会话切换内容隔离（issue #30 验收）', () =
 
     // 5. 切到 C：C 的历史经 MessageItem 渲染（中断落库或完整回答均应可见）
     await page.getByTestId('session-list').getByText(MSG_C1, { exact: false }).first().click()
-    await expect(page.locator('.msg-user', { hasText: MSG_C1 }).first()).toBeVisible({ timeout: 30_000 })
+    await expect(
+      page.getByTestId('history-user-message').filter({ hasText: MSG_C1 }).first(),
+    ).toBeVisible({ timeout: 30_000 })
     // 隔离断言②：C 视图中 MUST NOT 出现 A 的追问内容
     await expect(page.getByTestId('thread-main')).not.toContainText(MSG_A2)
 

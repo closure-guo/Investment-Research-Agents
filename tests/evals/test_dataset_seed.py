@@ -107,18 +107,25 @@ class TestSeed:
 
     def test_creates_baseline_only_on_empty(self):
         client = self._client()
+        expected_items = load_items(pool="baseline")
+        assert expected_items, "baseline 池不得为空（否则本用例无法证明任何事）"
         result = seed(client=client)
-        assert result["created"] == len(load_items(pool="baseline"))
+        assert result["created"] == len(expected_items)
         assert result["skipped"] == 0
         assert result["dataset"] == DATASET_NAME
+        # 断言实际写入的载荷 = 池中每个条目的 input（而非只断言一个同源自算的计数）
+        created_inputs = [c.kwargs["input"] for c in client.create_dataset_item.call_args_list]
+        assert created_inputs == [it["input"] for it in expected_items]
 
     def test_idempotent_on_rerun(self):
         # spec「幂等建库」:全部已存在 → 0 created,不重复
-        keys = [(it["input"]["query"], it["input"]["mode"]) for it in load_items(pool="baseline")]
+        expected_items = load_items(pool="baseline")
+        keys = [(it["input"]["query"], it["input"]["mode"]) for it in expected_items]
+        assert keys, "baseline 池不得为空"
         client = self._client(existing_keys=keys)
         result = seed(client=client)
         assert result["created"] == 0
-        assert result["skipped"] == len(load_items(pool="baseline"))
+        assert result["skipped"] == len(keys)
         client.create_dataset_item.assert_not_called()
 
     def test_rotating_uses_independent_dataset_name(self):

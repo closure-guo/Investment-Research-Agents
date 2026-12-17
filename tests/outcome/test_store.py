@@ -53,9 +53,19 @@ def _settled(**overrides):
 
 class TestInit:
     def test_idempotent_init(self, db):
-        # 重复执行不报错(幂等 DDL)
+        # 重复执行不报错(幂等 DDL)，且表结构真实存在
+        import sqlite3
+
         store.init_decision_log(db)
         store.init_decision_log(db)
+        conn = sqlite3.connect(db)
+        try:
+            tables = {
+                r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+        finally:
+            conn.close()
+        assert "decision_log" in tables
 
     def test_table_and_index_created(self, db):
         import sqlite3

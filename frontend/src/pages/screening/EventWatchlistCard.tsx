@@ -318,9 +318,8 @@ export function EventWatchlistCard({ queue = NO_QUEUE, onAnalysisStarted }: Even
       {!failed && items.length > 0 && (
         <div
           data-testid="event-watchlist-scroll"
-          data-max-height={LIST_MAX_HEIGHT_PX}
           className="max-h-[420px] space-y-2 overflow-y-auto pr-1"
-          style={{ maxHeight: LIST_MAX_HEIGHT_PX }}
+          style={{ maxHeight: LIST_MAX_HEIGHT_PX, overflowY: 'auto' }}
         >
           {items.slice(0, visibleCount).map(item => {
             const local = startedMeta[item.id]

@@ -292,8 +292,12 @@ class TestSqliteFailureDegrade:
         assert "cache set 失败" in caplog.text
 
     def test_delete_swallows_sqlite_error(self, cache, monkeypatch):
-        monkeypatch.setattr(cache, "_conn", _BrokenConn(cache._conn))
+        cache.set("k", {"v": 1})
+        original = cache._conn
+        monkeypatch.setattr(cache, "_conn", _BrokenConn(original))
         cache.delete("k")  # 不上抛（get 内部过期清理路径同样安全）
+        monkeypatch.setattr(cache, "_conn", original)
+        assert cache.get("k") == {"v": 1}, "delete 失败被吞后原键应仍在（不得静默丢数据）"
 
     def test_recovers_after_transient_error(self, cache, monkeypatch):
         cache.set("k", {"v": 1})

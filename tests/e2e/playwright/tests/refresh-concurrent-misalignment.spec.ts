@@ -29,14 +29,17 @@ function makeQueries() {
 
 /** 快速来回切换 N 次，模拟用户刷新后切标签 */
 async function rapidSwitch(page: import('@playwright/test').Page, names: [string, string], times: number) {
+  let clicked = 0
   for (let i = 0; i < times; i++) {
     const target = names[i % 2]
-    const item = page.getByText(target, { exact: false }).first()
-    if (await item.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await item.click()
-      await page.waitForTimeout(250)
-    }
+    const item = page.getByTestId('session-list').getByText(target, { exact: false }).first()
+    // 侧边栏两个会话必须都可见；找不到/点不动即测试前提不成立，不得静默跳过切换
+    await expect(item).toBeVisible({ timeout: 5_000 })
+    await item.click({ timeout: 5_000 })
+    clicked += 1
+    await page.waitForTimeout(250)
   }
+  return clicked
 }
 
 test.describe('刷新后并发流式错乱复现', () => {
@@ -89,7 +92,7 @@ test.describe('刷新后并发流式错乱复现', () => {
 
     // ── 刷新后立即快速切换，制造 selectSession 交错 ──
     console.log('[复现] 刷新后快速切换...')
-    await rapidSwitch(page, [sA.display_name, sB.display_name], 8)
+    expect(await rapidSwitch(page, [sA.display_name, sB.display_name], 8)).toBe(8)
 
     // ── 等两任务完成（限时 60s，超时则落出状态诊断卡死形态）──
     console.log('[复现] 等待两任务完成...')
@@ -118,33 +121,29 @@ test.describe('刷新后并发流式错乱复现', () => {
 
     // ── 切回 A：断言思考 + 回答完整，且无 B 的 query 混入 ──
     // 断言范围收窄到消息区（main），排除侧边栏会话标题对"串字"判断的干扰
-    await page.getByText(sA.display_name, { exact: false }).first().click()
-    await page.waitForTimeout(1000)
-    const mainA = page.locator('main').first()
-    const bodyA = (await mainA.textContent().catch(() => null)) ?? (await page.locator('body').textContent()) ?? ''
-    const okReasonA = bodyA.includes('分析思路')
-    const okAnswerA = bodyA.includes(STUB_ANSWER)
-    const noCrossA = !bodyA.includes(QUERY_B)
-    console.log(`[复现] A: thinking=${okReasonA} answer=${okAnswerA} noCross=${noCrossA}`)
-    // 探测缺失形态：打印消息区中"这是"开头片段与完整 stub 的 diff 前缀
-    const idxA = bodyA.indexOf('这是')
-    console.log(`[复现] A 消息区片段: "${idxA >= 0 ? bodyA.slice(idxA, idxA + 80) : '(无回答开头)'}"`)
+    await page
+      .getByTestId('session-list')
+      .getByText(sA.display_name, { exact: false })
+      .first()
+      .click({ timeout: 10_000 })
+    // 断言范围收窄到消息区（thread-main），排除侧边栏会话标题对「串字」判断的干扰
+    const mainA = page.getByTestId('thread-main')
+    await expect(mainA).toContainText('分析思路', { timeout: 15_000 })
+    await expect(mainA).toContainText(STUB_ANSWER)
+    expect(await mainA.textContent()).not.toContain(QUERY_B)
+    console.log('[复现] A: 思考与回答完整且无串字')
 
     // ── 切回 B：同样断言 ──
-    await page.getByText(sB.display_name, { exact: false }).first().click()
-    await page.waitForTimeout(1000)
-    const mainB = page.locator('main').first()
-    const bodyB = (await mainB.textContent().catch(() => null)) ?? (await page.locator('body').textContent()) ?? ''
-    const okReasonB = bodyB.includes('分析思路')
-    const okAnswerB = bodyB.includes(STUB_ANSWER)
-    const noCrossB = !bodyB.includes(QUERY_A)
-    console.log(`[复现] B: thinking=${okReasonB} answer=${okAnswerB} noCross=${noCrossB}`)
-    const idxB = bodyB.indexOf('这是')
-    console.log(`[复现] B 消息区片段: "${idxB >= 0 ? bodyB.slice(idxB, idxB + 80) : '(无回答开头)'}"`)
-
-    // 断言：两边都完整才算通过；任一缺失/串字即复现成功
-    expect(okReasonA && okAnswerA && noCrossA, '会话 A 刷新后文本应完整且无串字').toBe(true)
-    expect(okReasonB && okAnswerB && noCrossB, '会话 B 刷新后文本应完整且无串字').toBe(true)
+    await page
+      .getByTestId('session-list')
+      .getByText(sB.display_name, { exact: false })
+      .first()
+      .click({ timeout: 10_000 })
+    const mainB = page.getByTestId('thread-main')
+    await expect(mainB).toContainText('分析思路', { timeout: 15_000 })
+    await expect(mainB).toContainText(STUB_ANSWER)
+    expect(await mainB.textContent()).not.toContain(QUERY_A)
+    console.log('[复现] B: 思考与回答完整且无串字')
     console.log('[复现] ✓ 两会话刷新后文本均完整，未复现错乱')
   })
 })

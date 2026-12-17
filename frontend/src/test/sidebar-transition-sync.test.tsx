@@ -23,7 +23,8 @@ describe('Sidebar 内容固定宽内层', () => {
       </SidebarProvider>,
     )
     const inner = screen.getByTestId('sidebar-content-inner')
-    expect(inner.className).toContain('w-64')
+    expect(inner.style.width).toBe('256px')
+    expect(inner.style.minWidth).toBe('256px')
     expect(inner.textContent).toContain('展开内容')
   })
 
@@ -35,7 +36,8 @@ describe('Sidebar 内容固定宽内层', () => {
       </SidebarProvider>,
     )
     const inner = screen.getByTestId('sidebar-content-inner')
-    expect(inner.className).toContain('w-64')
+    expect(inner.style.width).toBe('256px')
+    expect(inner.style.minWidth).toBe('256px')
     expect(inner.textContent).toContain('图标栏')
   })
 })
@@ -84,14 +86,12 @@ describe('会话视图 fixed 层 left 过渡', () => {
     fireEvent.click(item)
     await waitFor(() => expect(document.querySelector('header')).not.toBeNull())
 
-    const header = document.querySelector('header')!
-    expect(header.className).toContain('transition-[left]')
-    expect(header.className).toContain('duration-200')
+    const header = document.querySelector<HTMLElement>('header')!
+    expect(header.style.transition).toContain('left 200ms')
 
     const ta = await screen.findByPlaceholderText(/输入问题|输入股票名称或代码/)
-    const inputBar = ta.closest('div.fixed')!
-    expect(inputBar.className).toContain('transition-[left]')
-    expect(inputBar.className).toContain('duration-200')
+    const inputBar = ta.closest<HTMLElement>('div.fixed')!
+    expect(inputBar.style.transition).toContain('left 200ms')
   })
 })
 

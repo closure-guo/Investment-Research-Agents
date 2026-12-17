@@ -19,5 +19,5 @@ class TestDataSource:
         assert result.rate is not None
 
     def test_empty_map_allowed(self):
-        require_data_source({})
-        require_data_source(None)
+        assert require_data_source({}) is None
+        assert require_data_source(None) is None

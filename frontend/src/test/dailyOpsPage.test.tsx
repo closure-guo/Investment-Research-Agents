@@ -403,7 +403,7 @@ describe('日批运维页（delta add-daily-ops-page T2.2）', () => {
     mockFetch({ jobs: [jobsBody([])], batches: [] })
     render(<DailyOpsPage onBack={() => {}} onOpenEvalOps={() => {}} />)
 
-    await waitFor(() => expect(screen.getByTestId('page-shell-empty')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('page-shell-empty'))
     expect(screen.getByTestId('page-shell-empty-message').textContent).toContain('无排程任务')
     expect(screen.getByTestId('ops-batches-empty').textContent).toContain('暂无选股批次历史')
     expect(screen.queryByTestId('ops-batches-table')).toBeNull()
@@ -413,10 +413,10 @@ describe('日批运维页（delta add-daily-ops-page T2.2）', () => {
     mockFetch({ jobs: [jobsBody([opsJob('screening_daily', 15, 40, { label: '选股' })])], batchesStatus: 500 })
     render(<DailyOpsPage onBack={() => {}} onOpenEvalOps={() => {}} />)
 
-    expect(await screen.findByTestId('ops-batches-error')).toBeTruthy()
+    await screen.findByTestId('ops-batches-error')
     expect(screen.queryByTestId('ops-batches-empty')).toBeNull()
     // 时间线不受批次通道故障拖垮（区块独立）
-    expect(screen.getByTestId('ops-job-title-screening_daily')).toBeTruthy()
+    screen.getByTestId('ops-job-title-screening_daily')
   })
 
   it('评估运维跳转：点击链接回调进设置页（全量控制台）', async () => {
@@ -434,7 +434,7 @@ describe('日批运维页（delta add-daily-ops-page T2.2）', () => {
     window.history.pushState({}, '', '/ops')
     render(<App />)
 
-    expect(await screen.findByTestId('daily-ops-page')).toBeTruthy()
+    await screen.findByTestId('daily-ops-page')
   })
 
   it('侧边栏收起态入口点击进入 /ops', async () => {
@@ -442,14 +442,14 @@ describe('日批运维页（delta add-daily-ops-page T2.2）', () => {
     mockFetch()
     render(<App />)
 
-    await waitFor(() => expect(screen.getByTestId('sidebar-trigger')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('sidebar-trigger'))
     fireEvent.click(screen.getByTestId('sidebar-trigger'))
     const entry = await screen.findByTestId('sidebar-ops-collapsed')
     expect(entry.getAttribute('aria-label')).toBe('日批运维')
     fireEvent.click(entry)
 
     expect(window.location.pathname).toBe('/ops')
-    expect(await screen.findByTestId('daily-ops-page')).toBeTruthy()
+    await screen.findByTestId('daily-ops-page')
   })
 })
 
@@ -486,7 +486,7 @@ describe('日批运维页每日汇报区（add-auto-pool-analysis-daily-brief）
 
     render(<DailyOpsPage onBack={() => {}} onOpenEvalOps={() => {}} />)
 
-    expect(await screen.findByTestId('daily-brief')).toBeTruthy()
+    await screen.findByTestId('daily-brief')
     expect(screen.getByTestId('daily-brief-date').textContent).toBe(TODAY)
     expect(screen.getByTestId('daily-brief-model').textContent).toContain('deepseek-v4.1-flash')
     expect(screen.getByTestId('daily-brief-markdown').textContent).toContain('今日结论')

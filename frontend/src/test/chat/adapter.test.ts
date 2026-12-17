@@ -9,6 +9,7 @@ import type { SSEEvent, UIMessage, SessionDetail } from '../../types'
 import { reduce } from '../../stores/streamStore/reduce'
 import type { SessionStreamState } from '../../stores/streamStore/types'
 import { IDLE_STATE } from '../../stores/streamStore/types'
+import { getStreamStore, resetStreamStore } from '../../stores/streamStore'
 import { translateMessage, translateMessages } from '../../chat/adapter'
 
 // 事件序列 → reduce 归约 → 取最后一条消息翻译为 ThreadMessageLike
@@ -333,25 +334,36 @@ describe('translateMessages / 边界', () => {
   })
 
   it('历史会话重建（rebuildMessagesFromDetail）产物可完整翻译', () => {
-    // 终态会话经 chat_history 重建 → translate，验证重建路径（Task 2.3 刷新重建路径的前置）
+    // 终态会话经 chat_history 重建 → translate，验证真实重建路径（Task 2.3 刷新重建路径的前置）
+    resetStreamStore()
+    const store = getStreamStore()
     const detail: SessionDetail = {
-      session_id: 's1', stock_code: '600449', stock_name: '宁夏建材', display_name: '宁夏建材', status: 'completed',
+      session_id: 's1', stock_code: '600449', stock_name: '宁夏建材', display_name: '宁夏建材', status: 'completed', session_type: 'chat',
       created_at: '2026-08-30T00:00:00Z', duration_ms: 100, report_markdown: '', chart_data: { stock_code: '', stock_name: '', annual: [], growth: { years: [], revenue_growth: [], profit_growth: [] }, price: { daily: [], earnings_dates: [] }, kpi: {}, market_share: null },
-      analyst_reports: {}, agent_process: {}, analyst_summaries: {}, chat_history: [],
+      analyst_reports: {}, agent_process: {}, analyst_summaries: {},
+      chat_history: [
+        { role: 'user', content: '分析宁夏建材', ts: '2026-08-30T00:00:00Z' },
+        {
+          role: 'assistant',
+          content: '最终回答',
+          ts: '2026-08-30T00:00:01Z',
+          agentTimeline: [
+            { type: 'thinking', content: '思考A', done: true },
+            { type: 'tool_call', name: 'get_stock_data', args: '', result: 'ok', done: true },
+            { type: 'thinking', content: '思考B', done: true },
+          ],
+        },
+      ],
       pipeline_snapshot: null,
     }
-    // 直接用 chat 消息（含 thinking/tool_call 拍平字段）验证翻译
-    const msg: UIMessage = {
-      id: 'm2', type: 'chat', content: '', chatResponse: '最终回答',
-      agentTimeline: [
-        { type: 'thinking', content: '思考A', done: true },
-        { type: 'tool_call', name: 'get_stock_data', args: '', result: 'ok', done: true },
-        { type: 'thinking', content: '思考B', done: true },
-      ],
-    }
-    expect(detail.chat_history).toEqual([])
-    const translated = translateMessage(msg)
-    const parts = partsOf(translated)
+    const messages = store.rebuildMessagesFromDetail(detail)
+    expect(messages.map((m) => m.type)).toEqual(['user', 'chat'])
+    const chat = messages[1]
+    expect(chat.chatResponse).toBe('最终回答')
+    expect(chat.agentTimeline).toHaveLength(3)
+    const translated = translateMessages(messages)
+    const assistant = translated[1]
+    const parts = partsOf(assistant)
     expect(parts.map((p) => p.type)).toEqual(['reasoning', 'tool-call', 'reasoning', 'text'])
   })
 })

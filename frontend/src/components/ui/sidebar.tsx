@@ -134,14 +134,15 @@ export function Sidebar({
     <aside
       data-state={state}
       data-testid="sidebar-rail"
-      className={cn('fixed inset-y-0 left-0 z-50 flex flex-col overflow-hidden transition-[width] duration-200 ease-out', className)}
+      className={cn('fixed inset-y-0 left-0 z-50 flex flex-col overflow-hidden', className)}
       style={{
         width: collapsed ? 52 : 256,
         background: 'var(--bg-base-secondary)',
+        transition: 'width 200ms ease-out',
       }}
     >
-      {/* 固定 256px 内层：aside 宽度动画期间内容只被 overflow 裁剪，不逐帧重排（否则列表文字抖动） */}
-      <div data-testid="sidebar-content-inner" className="h-full w-64 min-w-64">
+      {/* 固定 256px 内层：aside 宽度动画期间内容只被 overflow 裁剪、不逐帧重排（否则列表文字抖动） */}
+      <div data-testid="sidebar-content-inner" className="h-full" style={{ width: 256, minWidth: 256 }}>
         {/* 展开/收起两 rail 恒挂载，仅以 display 切换显隐，避免每次展开重挂载整棵
             会话列表（数百 DOM 节点）阻塞主线程导致连点卡顿。隐藏 rail 用 display:none
             同时移出可访问性树，视觉与仅渲染当前态一致。 */}

@@ -103,7 +103,7 @@ class TestParamGuard:
     def test_no_tools_request_ok_even_if_cap_none(self):
         from finance_agent.llm.adapters.litellm_adapter import guard_params_supported
 
-        guard_params_supported(_no_tools_cap(), tools=None)
+        assert guard_params_supported(_no_tools_cap(), tools=None) is None
 
     def test_tool_choice_required_unsupported(self):
         from finance_agent.llm.adapters.litellm_adapter import guard_params_supported

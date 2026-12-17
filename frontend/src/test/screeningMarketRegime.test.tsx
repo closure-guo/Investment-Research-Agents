@@ -178,10 +178,10 @@ describe('MarketRegimeCard 三态与内容', () => {
       expect(multiplierNode.textContent).toContain('总仓位系数')
 
       const metrics = screen.getByTestId('regime-metrics')
-      expect(within(metrics).getByText('小市值组成交额占比')).toBeTruthy()
-      expect(within(metrics).getByText('涨跌家数')).toBeTruthy()
-      expect(within(metrics).getByText('涨停跌停家数')).toBeTruthy()
-      expect(within(metrics).getByText('全市场成交额')).toBeTruthy()
+      within(metrics).getByText('小市值组成交额占比')
+      within(metrics).getByText('涨跌家数')
+      within(metrics).getByText('涨停跌停家数')
+      within(metrics).getByText('全市场成交额')
       // 当日值 + 历史分位都要出现（不折算、不省略）
       expect(metrics.textContent).toContain('31.5%')
       expect(metrics.textContent).toContain('分位 93%')
@@ -203,7 +203,7 @@ describe('MarketRegimeCard 曲线', () => {
     mockFetch(availablePayload())
     render(<MarketRegimeCard />)
 
-    expect(await screen.findByTestId('regime-chart')).toBeTruthy()
+    await screen.findByTestId('regime-chart')
     expect(capturedOptions).toHaveLength(1)
     const option = capturedOptions[0] as {
       xAxis: { data: string[] }
@@ -219,7 +219,7 @@ describe('MarketRegimeCard 曲线', () => {
     mockFetch(availablePayload({ history: [] }))
     render(<MarketRegimeCard />)
 
-    expect(await screen.findByTestId('regime-metrics')).toBeTruthy()
+    await screen.findByTestId('regime-metrics')
     expect(screen.queryByTestId('regime-chart')).toBeNull()
     expect(capturedOptions).toHaveLength(0)
   })
@@ -242,8 +242,8 @@ describe('MarketRegimeCard 曲线', () => {
     expect(screen.queryByTestId('regime-chart')).toBeNull()
     expect(capturedOptions).toHaveLength(0)
     // 未积累 ≠ 无数据：指标/理由照常可见
-    expect(screen.getByTestId('regime-metrics')).toBeTruthy()
-    expect(screen.getByTestId('regime-reasons')).toBeTruthy()
+    screen.getByTestId('regime-metrics')
+    screen.getByTestId('regime-reasons')
   })
 
   it('部分分位可用（一条序列全 null）→ 照常渲染曲线，无误导性积累提示', async () => {
@@ -254,7 +254,7 @@ describe('MarketRegimeCard 曲线', () => {
     )
     render(<MarketRegimeCard />)
 
-    expect(await screen.findByTestId('regime-chart')).toBeTruthy()
+    await screen.findByTestId('regime-chart')
     expect(screen.queryByTestId('regime-chart-pending')).toBeNull()
     expect(capturedOptions).toHaveLength(1)
     const option = capturedOptions[0] as {
@@ -278,16 +278,16 @@ describe('MarketRegimeCard 陈旧披露', () => {
     expect(notice.textContent).toContain('10 天')
 
     // 陈旧 ≠ 隐藏：徽章/指标/曲线照常展示
-    expect(screen.getByTestId('regime-state-badge')).toBeTruthy()
-    expect(screen.getByTestId('regime-metrics')).toBeTruthy()
-    expect(screen.getByTestId('regime-chart')).toBeTruthy()
+    screen.getByTestId('regime-state-badge')
+    screen.getByTestId('regime-metrics')
+    screen.getByTestId('regime-chart')
   })
 
   it('stale=false → 无陈旧提示（不无端告警）', async () => {
     mockFetch(availablePayload({ stale: false }))
     render(<MarketRegimeCard />)
 
-    expect(await screen.findByTestId('regime-multiplier')).toBeTruthy()
+    await screen.findByTestId('regime-multiplier')
     expect(screen.queryByTestId('regime-stale-notice')).toBeNull()
   })
 })
@@ -327,7 +327,7 @@ describe('MarketRegimeCard 空态（available=false）', () => {
     } as unknown as RegimePayload)
     render(<MarketRegimeCard />)
 
-    expect(await screen.findByTestId('regime-error')).toBeTruthy()
+    await screen.findByTestId('regime-error')
     expect(screen.queryByTestId('regime-metrics')).toBeNull()
   })
 })
