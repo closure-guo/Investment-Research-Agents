@@ -20,4 +20,4 @@
 - [x] 3.3 相关模块单测通过
 - [x] 3.4 全量后端套件运行：`6797 passed, 5 skipped`；唯一错误为 `tests/test_deploy_script.py` 沙箱 fixture 的 `git push` 在本机 venv Python 3.14 下触发 MSYS `sh.exe` `NtCreateDirectoryObject` 故障（环境问题，与本改动无关）
 - [x] 3.5 `openspec validate update-ci-mypy-gate --strict` 通过
-- [ ] 3.6 PR 上 CI 绿（证据：PR 链接与 run 结论）
+- [x] 3.6 PR 上 CI 绿（证据：PR #667 合并 f466cd3a，run 50078380336 lint-and-test pass 14m16s，run 50078380371 stub pass 20m0s）
