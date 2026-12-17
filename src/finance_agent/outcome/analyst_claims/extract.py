@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from typing import Any
 
 from finance_agent.data import analyst_claims_store as claims_store
@@ -263,7 +264,7 @@ def extract_target_claims(conn, industry: dict[str, str]) -> list[dict]:
     return claims
 
 
-def generate_claims(db_path: str | None = None) -> dict[str, int]:
+def generate_claims(db_path: str | Path | None = None) -> dict[str, int]:
     """生成三类事件主张并幂等入库；返回各类生成条数。"""
     rr_store.init_db(db_path)
     claims_store.init_db(db_path)

@@ -886,9 +886,9 @@ def _coerce_extraction(payload: dict, *, page_count: int | None = None) -> dict:
                     "source_page": _page_or_none(item.get("source_page"), page_count),
                 }
             )
-    report_date: str | None = str(payload.get("report_date") or "").strip()[:10]
+    raw_report_date = str(payload.get("report_date") or "").strip()[:10]
     try:
-        report_date = date.fromisoformat(report_date).isoformat()
+        report_date: str | None = date.fromisoformat(raw_report_date).isoformat()
     except ValueError:
         report_date = None
     summary = str(payload.get("summary") or "").strip()

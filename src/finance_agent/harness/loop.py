@@ -272,7 +272,7 @@ class Agent:
         建议：在生产环境中传入交互式回调（如 CLI 确认、WebSocket 请求等）
         """
         if self.permission_callback:
-            return await self.permission_callback(request)
+            return bool(await self.permission_callback(request))
 
         # 无交互能力时：读取操作自动允许，写入操作拒绝
         if request.risk_level in (
@@ -602,7 +602,7 @@ class Agent:
                     ) as _toolObs:
                         if self.tools.is_streaming(tc.name):
                             # 流式工具：透传 PROGRESS / THINK 事件，提取最终 ToolResult
-                            result = None
+                            stream_result: ToolResult | None = None
                             async for event in self.tools.execute_stream(
                                 tc.id, tc.name, tc.arguments
                             ):
@@ -617,29 +617,30 @@ class Agent:
                                         event.event_type == ActionType.TOOL_RESULT
                                         and event.tool_result
                                     ):
-                                        result = event.tool_result
+                                        stream_result = event.tool_result
                                         # 同时 yield 这个事件（含 metadata）
                                         yield event
                                 elif isinstance(event, ToolResult):
-                                    result = event
+                                    stream_result = event
 
-                            if result is None:
-                                result = ToolResult(
+                            if stream_result is None:
+                                stream_result = ToolResult(
                                     tool_call_id=tc.id,
                                     name=tc.name,
                                     output="[错误] 流式工具未返回结果",
                                     is_error=True,
                                 )
-                            elif not (result.output or "").strip():
+                            elif not (stream_result.output or "").strip():
                                 # delta add-event-delivery-resilience spec「管线异常终止的工具结果显式错误语义」：
                                 # 空串结果与缺失等价——MUST NOT 让摘要 LLM 拿到空输入自由发挥
                                 # （incident 037：「本次未返回有效报告内容」的空结果歧义）
-                                result = ToolResult(
+                                stream_result = ToolResult(
                                     tool_call_id=tc.id,
                                     name=tc.name,
                                     output="[错误] 流式工具返回空结果",
                                     is_error=True,
                                 )
+                            result = stream_result
                         else:
                             # 普通工具
                             result = await self.tools.execute(tc.id, tc.name, tc.arguments)

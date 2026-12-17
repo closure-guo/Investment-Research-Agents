@@ -178,7 +178,7 @@ def _get_client(client: AKShareClient | None = None) -> AKShareClient:
 
 def _set_optional_fallback(result: dict, label: str) -> None:
     """非必需数据拉取失败时设置 fallback 值。"""
-    fallbacks = {
+    fallbacks: dict[str, Any] = {
         "financial_indicators": None,
         "industry_info": {},
         "stock_quote": {},

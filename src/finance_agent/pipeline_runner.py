@@ -19,7 +19,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Generator
-from typing import Any
+from typing import Any, cast
 
 from finance_agent import pipeline_watchdog, session_store
 from finance_agent.failure_text import failure_reason_text
@@ -223,7 +223,7 @@ def _current_node(tree: list[dict]) -> str:
     for layer in tree:
         for child in layer["children"]:
             if child["status"] == "running":
-                return child["nodeId"]
+                return cast(str, child["nodeId"])
     return ""
 
 
@@ -672,7 +672,7 @@ class PipelineRunner:
         if not match:
             return None
         try:
-            return json.loads(match.group(1))
+            return cast(dict, json.loads(match.group(1)))
         except json.JSONDecodeError:
             return None
 

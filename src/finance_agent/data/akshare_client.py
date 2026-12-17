@@ -22,7 +22,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import date, datetime, timedelta
-from typing import Any, TypeGuard
+from typing import Any, TypeGuard, cast
 
 import akshare as ak
 import pandas as pd
@@ -183,7 +183,7 @@ def _sina_report(stock: str, symbol: str) -> pd.DataFrame:
     for attempt in range(1, _SINA_MAX_RETRIES + 1):
         df = _call_ak(ak.stock_financial_report_sina, stock=stock, symbol=symbol)
         if df is not None and not df.empty:
-            return df
+            return cast(pd.DataFrame, df)
         logger.warning("Sina API returned empty for %s/%s (attempt %d)", stock, symbol, attempt)
         if attempt < _SINA_MAX_RETRIES:
             time.sleep(_SINA_RETRY_DELAY)
@@ -896,7 +896,7 @@ class AKShareClient:
             # 该接口内部按日期升序排序（sort_values 默认 ascending=True），
             # 显式降序对齐「index 0 = 最新」契约，head(N) = 最新 N 年。
             df = df.sort_values("日期", ascending=False).reset_index(drop=True)
-        return df
+        return cast(pd.DataFrame, df)
 
     def _fetch_name_fallback(self, stock_code: str) -> dict:
         """当东方财富接口不可用时，用 stock_info_a_code_name 获取名称。"""
@@ -1343,7 +1343,7 @@ class AKShareClient:
         # 展示精度 4 位（update-sell-action-typing 同期 #190 修正）：同比与下游 LLM
         # 复算须可对账——2 位舍入基期 0.94 会把 688072 归母同比算成 1328.72%
         # （精确 1324.10%），精度链断裂即多口径并存
-        def _yi4(v: object) -> float | None:
+        def _yi4(v: Any) -> float | None:
             # round 6 = 元级精度：下游 LLM 用展示值复算同比须能与 raw 同比值对上
             # （round 4 的 0.9429 会再引入 2e-5 舍入，复算得 1324.07 ≠ 1324.1）
             if v is None or (isinstance(v, float) and pd.isna(v)):
@@ -1848,7 +1848,7 @@ class AKShareClient:
             "新闻链接": "url",
         }
         df = df.rename(columns={k: v for k, v in col_map.items() if k in df.columns})
-        records = df.to_dict(orient="records")
+        records: list[dict] = df.to_dict(orient="records")
         # 序列化 date/datetime 对象
         for r in records:
             for k, v in r.items():

@@ -1004,7 +1004,7 @@ def _chart_dashboard(data: dict, out: str) -> str | None:
         ax.legend(fontsize=7)
     _style_ax(ax, "同比增速")
 
-    fig.tight_layout(rect=[0, 0, 1, 0.96])
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
     return _save_fig(fig, out, "chart_dashboard")
 
 
@@ -1019,7 +1019,7 @@ def _chart_market_share(data: dict, out: str) -> str | None:
         shares = market_share["shares"]
         labels = [s["name"] for s in shares]
         sizes = [s["value"] for s in shares]
-        colors = plt.cm.Set2(np.linspace(0, 1, len(labels)))
+        colors = [tuple(c) for c in plt.cm.Set2(np.linspace(0, 1, len(labels)))]
         wedges, texts, autotexts = ax.pie(
             sizes, labels=labels, autopct="%1.1f%%", colors=colors, startangle=90
         )

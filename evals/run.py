@@ -18,6 +18,7 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from evals.dataset_seed import DATASET_NAME
 from evals.evaluators import make_evaluation, section_coverage, ticker_match
@@ -308,7 +309,9 @@ def _mean_rows(rows: list[dict]) -> dict:
         for name, value in (row.get("scores") or {}).items():
             if isinstance(value, (int, float)):
                 buckets.setdefault(name, []).append(float(value))
-    means = {name: round(sum(vals) / len(vals), 4) for name, vals in buckets.items() if vals}
+    means: dict[str, Any] = {
+        name: round(sum(vals) / len(vals), 4) for name, vals in buckets.items() if vals
+    }
     means["judge_failures"] = failures
     # calibrate-decision-confidence：confidence 分布（观测项，MUST NOT 进 judge 口径）
     confidences = [

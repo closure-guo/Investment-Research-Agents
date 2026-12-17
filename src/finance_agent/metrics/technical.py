@@ -115,7 +115,7 @@ def _pct_spread(a: float | None, b: float | None) -> float | None:
 
 
 def calc_derived_series(
-    kline: pd.DataFrame,
+    kline: pd.DataFrame | None,
     windows: tuple[int, ...] = (5, 20, 60),
     long_window: int = 250,
 ) -> dict:

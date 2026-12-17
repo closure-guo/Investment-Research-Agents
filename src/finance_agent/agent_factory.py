@@ -25,7 +25,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from finance_agent import pipeline_watchdog
 from finance_agent.failure_text import failure_reason_text
@@ -361,11 +361,11 @@ def _make_search_stock(api_key: str | None = None):
 def _format_stock_result(result: dict) -> str:
     """将 search_stock_tool 的 dict 结果格式化为 LLM 友好的字符串。"""
     if not result.get("found"):
-        return result.get("message", "未找到匹配的股票")
+        return cast(str, result.get("message", "未找到匹配的股票"))
 
     candidates = result.get("candidates", [])
     if not candidates:
-        return result.get("message", "未找到匹配的股票")
+        return cast(str, result.get("message", "未找到匹配的股票"))
 
     def _get(c: dict, *keys: str) -> str:
         """兼容 stock_code/code 和 stock_name/name 两种键名。"""
@@ -692,7 +692,7 @@ def _make_run_deep_analysis(
         def _persist_snapshot(tree: list[dict], now_ms: int) -> None:
             """把当前 layerTree 组装成快照并落库（与 PipelineRunner._run 同契约）。"""
             _session_store.update_pipeline_snapshot(
-                session_id,
+                session_id or "",
                 {
                     # layerTree 序列化为内嵌 JSON 字符串，对齐前端 deserializeLayerTree 契约
                     "layerTree": json.dumps(tree, ensure_ascii=False),
@@ -939,7 +939,7 @@ def _make_run_deep_analysis(
                                         last_timeline_persist = now_p
                                         last_persist_payload = await asyncio.to_thread(
                                             _dump_and_persist_timelines,
-                                            session_id,
+                                            session_id or "",
                                             _timelineAcc.materialize(),
                                         )
                                 await _put_event(
@@ -1071,7 +1071,7 @@ def _make_run_deep_analysis(
                             # 不经自适应间隔）；to_thread：同步 SQLite 写移出事件循环
                             await asyncio.to_thread(
                                 _dump_and_persist_timelines,
-                                session_id,
+                                session_id or "",
                                 _timelineAcc.materialize(),
                             )
                         await _put_event(
@@ -1126,7 +1126,7 @@ def _make_run_deep_analysis(
                 graph_cancel.set()
                 if _track_snapshot:
                     _session_store.update_session_status(
-                        session_id, "failed", failure_reason="管线执行超时"
+                        session_id or "", "failed", failure_reason="管线执行超时"
                     )
                 await _put_event(
                     StreamEvent.progress(
@@ -1163,7 +1163,7 @@ def _make_run_deep_analysis(
                 if _track_snapshot:
                     await asyncio.to_thread(
                         _session_store.update_session_status,
-                        session_id,
+                        session_id or "",
                         "failed",
                         failure_reason=_failure,
                     )
@@ -1196,7 +1196,7 @@ def _make_run_deep_analysis(
                     await asyncio.to_thread(_persist_snapshot, _tree, _now_ms())
                     # flush：thinking 高频写按节流可能跳过末尾 chunk，结束时补写完整时序
                     await asyncio.to_thread(
-                        _dump_and_persist_timelines, session_id, _timelineAcc.materialize()
+                        _dump_and_persist_timelines, session_id or "", _timelineAcc.materialize()
                     )
 
                 report_md = accumulated.get("final_report", "")
@@ -1695,7 +1695,7 @@ def _trace_tool(
             return wrapped
 
         @functools.wraps(fn)
-        def wrapped(*args: Any, **kwargs: Any) -> Any:
+        def wrapped_sync(*args: Any, **kwargs: Any) -> Any:
             from finance_agent.langfuse_tracing import get_langfuse
 
             client = get_langfuse()
@@ -1722,7 +1722,7 @@ def _trace_tool(
                     )
                 raise
 
-        return wrapped
+        return wrapped_sync
 
     return deco
 
@@ -1841,12 +1841,12 @@ def build_agent(
                 name=TOOL_START_STOCK_ANALYSIS,
             )
             for tool_name, tool_fn in make_read_tools().items():
-                agent.tools.register(_trace_tool(tool_fn)(tool_fn), name=tool_name)
+                agent.tools.register(_trace_tool(tool_name)(tool_fn), name=tool_name)
             for tool_name, tool_fn in make_write_tools(
                 session_id=session_id,
                 user_message=current_user_message or "",
             ).items():
-                agent.tools.register(_trace_tool(tool_fn)(tool_fn), name=tool_name)
+                agent.tools.register(_trace_tool(tool_name)(tool_fn), name=tool_name)
         session_id = kwargs.get("session_id")
         if session_id:
             _inject_chat_history(agent, session_id)

@@ -230,41 +230,6 @@ def _convergence_skeleton(history: list) -> str:
     )
 
 
-def _summarize_debate(history: list) -> str:
-    # 每条发言上限（字节）：多轮【bull】【bear】交替时保证全部轮次可见——
-    # 整体 head/tail 截断会把中间轮次连标签一起挖掉（judge 评「逐条交锋」时
-    # 看不到交锋过程，2026-09-10 实测回归：2fd1ee6d 的【bear】标签被挖掉）。
-    # 4 条发言 × 800 字节 ≈ 3200 < _JUDGE_MAX_BYTES(4096)，外层 _trunc 兜底不再命中。
-    _MESSAGE_MAX_BYTES = 24000  # round7 审计：单条风险辩论消息达 20.9KB，6000 仍拦腰截断
-    # 论点行上限：key_arguments 是每轮立场骨架（LLM 已结构化输出），截正文时骨架
-    # 必须全数在场——judge 的「逐条回应对方论点」以论点行为对照锚点。
-    _ARGUMENTS_MAX_BYTES = 2000
-
-    parts: list[str] = []
-    skeleton = _convergence_skeleton(history)
-    if skeleton:
-        parts.append(skeleton)
-    roles: dict[str, int] = {}
-    args_count = 0
-    concede = 0
-    persist = 0
-    for msg in history:
-        msg = _as_dict(msg)
-        if not msg:
-            continue
-        role = str(msg.get("role", "?"))
-        roles[role] = roles.get(role, 0) + 1
-        args_count += len(msg.get("key_arguments") or [])
-        content = str(msg.get("content") or "")
-        concede += len(re.findall(r"确实|(?<!不)同意|部分接受|有道理|合理性", content))
-        persist += len(re.findall(r"不同意|反驳|恰恰相反|无法认同|不成立", content))
-    role_line = "/".join(f"{role}×{n}" for role, n in roles.items())
-    return (
-        f"收敛信号(程序统计，供参考): 发言 {len(history)} 轮({role_line})；"
-        f"论点共 {args_count} 条；让步语 {concede} 处、坚持/反驳语 {persist} 处"
-    )
-
-
 def anchor_coverage(checks: list) -> dict | None:
     """论点锚点覆盖率（零 LLM）：anchored/total + 拆项；无论点返回 None。
 
