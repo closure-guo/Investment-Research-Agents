@@ -500,7 +500,7 @@ async def agui_quick(req: _RunAgentInputBody):
             if isinstance(raw_cap, dict):
                 capability = raw_cap
             allowed = {"model", "baseUrl", "apiKey", "thinking", "apiForm", "contextLength"}
-            kwargs = {
+            kwargs: dict[str, Any] = {
                 k: v for k, v in raw_cfg.items() if k in allowed and isinstance(v, (str, int))
             }
             if kwargs:

@@ -487,7 +487,7 @@ def run_foreign_broker_news_daily(
         status = "degraded"
     else:
         status = "ok"
-    detail = {
+    detail_payload = {
         "feeds": len(sources),
         "fetched": fetched,
         "matched": matched,
@@ -505,7 +505,7 @@ def run_foreign_broker_news_daily(
         None,
         status,
         ingested,
-        detail=json.dumps(detail, ensure_ascii=False),
+        detail=json.dumps(detail_payload, ensure_ascii=False),
         db_path=db_path,
     )
     return {

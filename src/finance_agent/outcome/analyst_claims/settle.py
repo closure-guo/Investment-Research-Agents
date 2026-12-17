@@ -117,7 +117,7 @@ def _adjusted_open(bar: dict) -> float | None:
     close_qfq = bar.get("close_qfq")
     close_raw = bar.get("close_raw")
     try:
-        if close_qfq is not None and close_raw not in (None, 0):
+        if close_qfq is not None and close_raw is not None and close_raw != 0:
             return float(open_price) * float(close_qfq) / float(close_raw)
     except (TypeError, ValueError, ZeroDivisionError):
         pass

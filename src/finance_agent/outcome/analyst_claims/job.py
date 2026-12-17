@@ -29,7 +29,7 @@ def run_analyst_claim_settle_daily(
     calendar: list[str] | None = None,
     stock_prices: Callable[[str, str], dict | None] | None = None,
     benchmark_closes: dict[str, float] | Callable[[str], float | None] | None = None,
-    tiers: dict[str, object] | None = None,
+    tiers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     as_of_value = as_of or date.today().isoformat()
     try:

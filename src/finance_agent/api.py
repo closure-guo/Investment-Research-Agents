@@ -14,15 +14,16 @@ import re
 import subprocess
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable, Generator
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from langchain_core.runnables import RunnableConfig
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -506,9 +507,10 @@ def _decision_summary(decision: Any, label: str) -> str:
     action = getattr(decision, "action", None)
     confidence = getattr(decision, "confidence", None)
     if action is None and isinstance(decision, dict):
-        action = decision.get("action", "")
+        action = str(decision.get("action") or "")
         confidence = decision.get("confidence")
-    action_zh = _ACTION_ZH.get(action, action or "")
+    action_text = str(action or "")
+    action_zh = _ACTION_ZH.get(action_text, action_text)
     if confidence is not None:
         try:
             return f"{label}：{action_zh}（置信度 {float(confidence):.0%}）"
@@ -1249,7 +1251,7 @@ def _run_graph_streaming(
     _root_obs = _root_cm.__enter__()
     _propagate_cm.__enter__()
 
-    _config: dict = {"recursion_limit": 100}
+    _config: RunnableConfig = {"recursion_limit": 100}
     if _handler is not None:
         _config["callbacks"] = [_handler]
 
@@ -1261,12 +1263,13 @@ def _run_graph_streaming(
 
     _usage_cm = usage_collector()
     _usage_acc = _usage_cm.__enter__()
+    _stream_modes: list[Literal["updates", "custom"]] = ["updates", "custom"]
     try:
-        for mode, chunk in graph.stream(
-            initial_state,
-            config=_config,
-            stream_mode=["updates", "custom"],
-        ):
+        _stream = cast(
+            Iterator[tuple[str, Any]],
+            graph.stream(initial_state, config=_config, stream_mode=_stream_modes),
+        )
+        for mode, chunk in _stream:
             # Custom mode: forward thinking tokens from nodes
             if mode == "custom":
                 if isinstance(chunk, dict) and chunk.get("type") == "thinking":
@@ -1462,7 +1465,7 @@ def _parse_sse_data(sse_str: str) -> dict | None:
     """从 SSE 字符串中解析 data JSON，失败返回 None。"""
     try:
         body = sse_str.strip().split("data: ", 1)[1]
-        return json.loads(body)
+        return cast(dict, json.loads(body))
     except (IndexError, json.JSONDecodeError, ValueError):
         return None
 
@@ -2291,7 +2294,7 @@ async def test_llm_config(req: LLMConfigRequest):
 
     cfg = _to_llm_config(req)
     startMs = _time.time()
-    usedModel = (cfg.model if cfg else None) or os.getenv("LLM_MODEL", DEFAULT_LLM_MODEL)
+    usedModel = cast(str, (cfg.model if cfg else None) or os.getenv("LLM_MODEL", DEFAULT_LLM_MODEL))
     usedApiKey = (cfg.apiKey if cfg else None) or None
     usedBaseUrl = (cfg.baseUrl if cfg else None) or None
     # 模型前缀归一（设计档案 §6）：自定义 baseUrl + 裸模型名 → 强制 openai/，
@@ -2546,7 +2549,7 @@ def _gap_split_block(
     v0, l0, p0 = virtual[base], long_only[base], paper[base]
     if not v0 or not l0 or not p0:
         return None
-    series = [
+    series: list[dict[str, Any]] = [
         {
             "date": d,
             "virtual_equity": round(virtual[d] / v0, 4),
@@ -4661,7 +4664,8 @@ def _factor_research_distro_payload() -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("distro probe is not an object")
-        epoch = float(data.get("probed_at_epoch"))
+        raw_epoch: Any = data.get("probed_at_epoch")
+        epoch = float(raw_epoch)
     except (OSError, ValueError, TypeError):
         return {"available": False, "reason": "corrupt"}
     age = max(0, int(time.time() - epoch))

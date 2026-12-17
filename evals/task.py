@@ -75,7 +75,7 @@ def _run_deep(inp: dict) -> dict:
     # calibrate-decision-confidence：confidence 分布是校准观测（不进 judge 口径），
     # 从终稿取 action/confidence 透传给实验汇总，缺失时为 None 不计入。
     decision = state.get("final_trade_decision")
-    if hasattr(decision, "model_dump"):
+    if decision is not None and hasattr(decision, "model_dump"):
         decision = decision.model_dump()
     decision = decision if isinstance(decision, dict) else {}
     return {

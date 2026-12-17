@@ -14,7 +14,7 @@ import sqlite3
 from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from finance_agent.data import research_reports_store as rr_store
 from finance_agent.screening.freshness import screening_freshness_removals
@@ -146,11 +146,8 @@ def resolve_scope(
     execution_db_path: str | Path | None = None,
 ) -> tuple[set[str], dict[str, int]]:
     """范围并集：精选池 / 事件观察清单 / 持仓；单来源失败降级为空集。"""
-    names = [
-        item.strip()
-        for item in (scope or os.getenv("REPORT_TRIGGER_SCOPE", DEFAULT_SCOPE)).split(",")
-        if item.strip()
-    ]
+    raw_scope = scope or cast(str, os.getenv("REPORT_TRIGGER_SCOPE", DEFAULT_SCOPE))
+    names = [item.strip() for item in raw_scope.split(",") if item.strip()]
     symbols: set[str] = set()
     detail: dict[str, int] = {}
     for name in names:

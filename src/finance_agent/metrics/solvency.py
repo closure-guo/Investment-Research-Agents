@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import pandas as pd
 
 
@@ -89,13 +91,17 @@ def calc_solvency(
 
         # ── 资产负债率 (%) ──
         if _is_valid(total_assets) and _is_valid(total_liabilities):
-            result["资产负债率"][year] = float(total_liabilities / total_assets * 100)
+            result["资产负债率"][year] = float(
+                cast(float, total_liabilities) / cast(float, total_assets) * 100
+            )
         else:
             result["资产负债率"][year] = None
 
         # ── 流动比率 ──
         if _is_valid(current_assets) and _is_valid(current_liabilities):
-            result["流动比率"][year] = float(current_assets / current_liabilities)
+            result["流动比率"][year] = float(
+                cast(float, current_assets) / cast(float, current_liabilities)
+            )
         else:
             result["流动比率"][year] = None
 

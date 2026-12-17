@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from statistics import mean, median
 
@@ -74,7 +74,7 @@ def load_tiers(path: str | Path | None = None) -> dict[str, str]:
     return mapping
 
 
-def tier_for(org: str | None, tiers: dict[str, object]) -> str:
+def tier_for(org: str | None, tiers: Mapping[str, object]) -> str:
     """支持两种形态：扁平 ``{org: tier}`` 与原始配置 ``{tier: [org, ...]}``。"""
     name = str(org or "").strip()
     direct = tiers.get(name)

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from finance_agent.app_search import get_stock_list, search_stocks
 from finance_agent.llm.gateway import complete_text
@@ -147,7 +147,8 @@ def search_stock_tool(query: str, api_key: str | None = None) -> dict:
 
     # ── STEP 2a: 代码验证（AKShare）──
     if input_type == "code":
-        code = re.search(r"\d{6}", query).group()
+        code_match = re.search(r"\d{6}", query)
+        code = code_match.group() if code_match else ""
         verified = _verify_stock_code(code)
         if verified:
             return {
@@ -485,14 +486,14 @@ def _parse_json_safely(text: str) -> dict | None:
     """从 LLM 响应中安全提取 JSON 对象，处理嵌套花括号和 markdown 标记。"""
     # 1. 先尝试直接解析整个文本
     try:
-        return json.loads(text.strip())
+        return cast(dict, json.loads(text.strip()))
     except json.JSONDecodeError:
         pass
 
     # 2. 去掉 markdown ```json ... ``` 标记后重试
     cleaned = re.sub(r"```(?:json)?\s*", "", text).strip().rstrip("`")
     try:
-        return json.loads(cleaned)
+        return cast(dict, json.loads(cleaned))
     except json.JSONDecodeError:
         pass
 
@@ -508,7 +509,7 @@ def _parse_json_safely(text: str) -> dict | None:
             depth -= 1
             if depth == 0:
                 try:
-                    return json.loads(cleaned[start : i + 1])
+                    return cast(dict, json.loads(cleaned[start : i + 1]))
                 except json.JSONDecodeError:
                     return None
     return None

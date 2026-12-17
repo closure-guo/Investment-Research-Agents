@@ -52,7 +52,9 @@ jobs:
         run: uv run ruff format --check src/ tests/
 
       - name: MyPy
-        run: uv run mypy src/ || true  # third-party stub issues (docx, pptx, langgraph)
+        # 后端静态类型检查门禁（update-ci-mypy-gate）：存量 65 个错误已清零，
+        # 由 `|| true` 告警改为阻塞门禁——mypy 报错即作业失败。
+        run: uv run mypy src/
 
       # fail-fast 排序（update-ci-pipeline R2）：前端单测与 CI 脚本桩件测试先于后端
       # pytest 执行——最快的失败最先反馈；两者零后端依赖。

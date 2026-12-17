@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+from typing import Any
 
 from finance_agent.nodes._llm_utils import parse_json_response
 
@@ -241,7 +242,7 @@ def _call_judge_llm(prompt: str) -> str:
     base_url = _judge_base_url()
     if not base_url and model.startswith("deepseek/"):
         base_url = "https://api.deepseek.com/v1"
-    llm_config = {
+    llm_config: dict[str, Any] = {
         "model": model,
         "baseUrl": base_url or "",
         "apiKey": _judge_api_key() or "",

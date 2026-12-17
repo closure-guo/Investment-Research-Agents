@@ -9,6 +9,8 @@ ADR-0005 实现：
 
 from __future__ import annotations
 
+from typing import Any
+
 import pandas as pd
 
 # ── 阈值 ──
@@ -150,9 +152,9 @@ def validate_financials(
             )
 
     # ── 规则4：留存收益勾稽（软等式）──
-    bs_dict = {str(r["报告日"])[:4]: r for _, r in balance_sheet.iterrows()}
-    inc_dict = {str(r["报告日"])[:4]: r for _, r in income_statement.iterrows()}
-    cf_dict = {str(r["报告日"])[:4]: r for _, r in cash_flow.iterrows()}
+    bs_dict: dict[str, Any] = {str(r["报告日"])[:4]: r for _, r in balance_sheet.iterrows()}
+    inc_dict: dict[str, Any] = {str(r["报告日"])[:4]: r for _, r in income_statement.iterrows()}
+    cf_dict: dict[str, Any] = {str(r["报告日"])[:4]: r for _, r in cash_flow.iterrows()}
 
     sorted_years = sorted(bs_dict.keys(), reverse=True)
     for idx, year in enumerate(sorted_years):

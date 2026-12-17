@@ -14,9 +14,9 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
-from finance_agent.harness.types import Message, Role
+from finance_agent.harness.types import Message, Role, ToolCallDict
 
 logger = logging.getLogger("finance_agent.harness.context")
 
@@ -166,7 +166,7 @@ class ContextManager:
             Message(
                 role=Role.ASSISTANT,
                 content=content,
-                tool_calls=tool_calls,
+                tool_calls=cast(list[ToolCallDict] | None, tool_calls),
                 reasoning_content=reasoning_content,
             )
         )

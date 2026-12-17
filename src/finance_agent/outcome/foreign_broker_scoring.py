@@ -12,6 +12,7 @@ import os
 from datetime import date
 from pathlib import Path
 from statistics import mean
+from typing import Any, cast
 
 from finance_agent.data import research_reports_store as rr_store
 from finance_agent.outcome.analyst_claims.scorecard import load_scoring_config
@@ -21,7 +22,7 @@ logger = logging.getLogger("finance_agent.outcome.foreign_broker_scoring")
 BENCHMARK_CODE = "000300"
 DEFAULT_HORIZON_DAYS = 20
 RELIABLE_MIN_SAMPLES = 30
-_DEFAULT_FOREIGN = {
+_DEFAULT_FOREIGN: dict[str, Any] = {
     "action_weights": {
         "rating_up": 1,
         "target_up": 1,
@@ -37,7 +38,7 @@ _DEFAULT_FOREIGN = {
 }
 
 
-def _foreign_config(config: dict | None = None) -> dict:
+def _foreign_config(config: dict | None = None) -> dict[str, Any]:
     payload = config if config is not None else load_scoring_config()
     raw = payload.get("foreign") if isinstance(payload, dict) else None
     if not isinstance(raw, dict):
@@ -60,12 +61,12 @@ def event_score(
     if direction_sign == 0:
         return 0.0
     confidence_weight = float(
-        (cfg.get("confidence_weights") or {}).get(
+        cast(dict[str, Any], cfg.get("confidence_weights") or {}).get(
             confidence_text, (_DEFAULT_FOREIGN["confidence_weights"])["low"]
         )
     )
     action_weight = float(
-        (cfg.get("action_weights") or {}).get(
+        cast(dict[str, Any], cfg.get("action_weights") or {}).get(
             action_text, (_DEFAULT_FOREIGN["action_weights"])["other"]
         )
     )

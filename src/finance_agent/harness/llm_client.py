@@ -221,6 +221,7 @@ class LLMClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.7,
+        tool_choice: str = "auto",
     ) -> AsyncIterator[LLMResponse]:
         """
         流式聊天请求 -- 核心方法
@@ -243,7 +244,7 @@ class LLMClient:
         }
         if tools:
             payload["tools"] = tools
-            payload["tool_choice"] = "auto"
+            payload["tool_choice"] = tool_choice
 
         for attempt in range(self.max_retries):
             try:
