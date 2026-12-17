@@ -72,6 +72,13 @@ jobs:
         run: npm ci
         working-directory: frontend
 
+      # 前端类型检查门禁（update-ci-static-type-gates）：tsc --noEmit 先于 vitest 执行，
+      # 最快的失败最先反馈。此前 CI 从未跑过 tsc——生产镜像构建被 dev override 绕过，
+      # 类型错误在 main 上静默累积。
+      - name: Frontend typecheck (tsc)
+        run: npm run typecheck
+        working-directory: frontend
+
       # 时序硬化（issue #331，已修复）：followup-resume-after-switch 原用固定
       # setTimeout 赌事件链时点，在 CI（2 vCPU Linux）偶发超时——已改为条件等待
       # （等思考/工具/对侧会话渲染到稳定态），exclude 随之移除、全量文件入门禁。
