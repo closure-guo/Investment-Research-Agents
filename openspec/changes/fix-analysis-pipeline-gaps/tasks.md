@@ -42,7 +42,7 @@
 - [x] 4.1 失败测试：终稿申报 `avoidance_basis` → 入库写入并冻结；未申报 → `other` 且不打回
 - [x] 4.2 失败测试：回避统计按桶输出，桶内已判定数不足门槛时正确率置空
 - [x] 4.3 `TradeDecision` 增加可选字段 `avoidance_basis`（枚举校验，非法值归 `other`）
-- [ ] 4.4 risk_judge 提示词增加申报条款（权威源 `src/finance_agent/prompts/`），执行 `uv run python scripts/deploy_prompts.py`
+- [x] 4.4 risk_judge 提示词增加申报条款（权威源 `src/finance_agent/prompts/`），执行 `uv run python scripts/deploy_prompts.py`
 - [x] 4.5 实现分桶统计与 API
 - [x] 4.6 前端：回避依据分桶表
 
@@ -117,12 +117,12 @@
 - [x] 14.1 按 0.3 的复现结果先钉回归测试（先红）
 - [x] 14.2 以量纲归类规则表达修复（MUST NOT token 级逐条打补丁，不放宽偏差阈值）
 - [x] 14.3 回归：历史误报集全部仍不误报，且既有真价位检出用例不退化
-- [ ] 14.4 对 603390 与 605162 补跑确认不再被拦
+- [x] 14.4 对 603390 与 605162 补跑确认不再被拦
 
 ## 15. 收口
 
 - [ ] 15.1 `uv run ruff check`、`uv run ruff format --check`、`uv run mypy`、`uv run pytest` 全量通过
 - [x] 15.2 E2E 门禁（交互类变更）：战绩页 / 校准页 / daily-ops / screening 相关 spec 全绿
 - [x] 15.3 人工验证报告落 `tests/validation/fix-analysis-pipeline-gaps-validation.md`
-- [ ] 15.4 分批部署（按 design「Migration Plan」，避开日批窗口，部署前查无 running 会话与作业）
+- [x] 15.4 分批部署（按 design「Migration Plan」，避开日批窗口，部署前查无 running 会话与作业）
 - [ ] 15.5 各批读数复盘：汇总 G1–G9 读数，达标者另立 delta
