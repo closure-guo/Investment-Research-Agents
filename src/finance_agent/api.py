@@ -242,32 +242,31 @@ from finance_agent.outcome.store import (  # noqa: E402
 )
 
 # predictions 战绩体系(add-track-record):全量观点记录取代 decision_log 写入
-from finance_agent.outcome.track_record import readout  # noqa: E402
-from finance_agent.outcome.track_record.baseline import same_window_baseline  # noqa: E402
 from finance_agent.outcome.track_record.calibration import calibration_table  # noqa: E402
 from finance_agent.outcome.track_record.ingest import (  # noqa: E402
     persist_prediction_from_accumulated,
 )
-from finance_agent.outcome.track_record.judgment import (  # noqa: E402
-    DEFAULT_HORIZON_DAYS,
-)
 from finance_agent.outcome.track_record.model import (  # noqa: E402
-    avoidance_stats,
     count_predictions,
-    direction_win_rate,
-    get_agent,
-    get_latest_metrics,
     get_prediction,
     init_predictions,
     init_track_record_tables,
-    latest_equity_date,
-    list_agents,
     list_audit,
     list_current_predictions,
     list_daily_marks,
     list_equity_curve,
     list_predictions,
-    prediction_stats,
+)
+from finance_agent.outcome.track_record.overview import (  # noqa: E402
+    DISCLAIMER as _DISCLAIMER,
+)
+from finance_agent.outcome.track_record.overview import (  # noqa: E402
+    InvalidVersionError,
+    build_track_record_overview,
+    resolve_epoch_filter,
+)
+from finance_agent.outcome.track_record.overview import (  # noqa: E402
+    track_as_of as _track_as_of,
 )
 from finance_agent.outcome.track_record.segments import segment_all  # noqa: E402
 
@@ -2465,170 +2464,12 @@ async def get_decision_stats() -> dict[str, Any]:
 
 
 # ── track-record 战绩体系(add-track-record):predictions 只读接口 ──
-_DISCLAIMER = "历史业绩不代表未来表现"
-
-
-def _track_as_of() -> str:
-    """北京时间日期(YYYY-MM-DD),战绩口径 as_of。"""
-    from zoneinfo import ZoneInfo
-
-    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
-
-
-# update-track-record-executable-caliber（metrics.md §1.25）：三口径净值与拆分标注。
-# 「虚拟结算」= 多空判断力记分卡（long+short，short 按做空记）；赚钱头条改只做多。
-_PAPER_CURVE_NOTE = "同一批决策同一基准期；记分卡与仿真成交的差值为总差（含看空不可执行的口径差）"
-_EXECUTABLE_MIN_TRADING_DAYS = 30
-_EXECUTABLE_NOTE = "只做多可执行口径：仅 long 观点（回避/看空不产生仓位），基期为首盯市日"
-_GAP_SPLIT_NOTE = "口径差 = 多空记分卡 − 只做多（看空不可执行）；真实执行差 = 仿真成交 − 只做多"
-
-
-def _executable_overview_block(as_of: str) -> dict[str, Any] | None:
-    """只做多可执行净值块（仅 long 方向；按需从 daily_marks 计算，不落表）。
-
-    样本 < ``_EXECUTABLE_MIN_TRADING_DAYS`` 时 ``sufficient_for_metrics=false``——
-    调用方不得据短样本产出年化/夏普推论（§1.25）。
-    """
-    from finance_agent.outcome.track_record.metrics import build_long_only_nav_points
-
-    points = [p for p in build_long_only_nav_points() if str(p["date"]) <= as_of]
-    if not points:
-        return None
-    first, last = points[0], points[-1]
-    days = len(points)
-    return {
-        "series": points,
-        "first_date": first["date"],
-        "last_date": last["date"],
-        "trading_days": days,
-        "period_return_pct": round((last["agent_nav"] / first["agent_nav"] - 1.0) * 100.0, 2),
-        "sufficient_for_metrics": days >= _EXECUTABLE_MIN_TRADING_DAYS,
-        "note": _EXECUTABLE_NOTE,
-    }
-
-
-def _gap_split_block(
-    virtual: dict[str, float],
-    long_only: dict[str, float],
-    paper: dict[str, float],
-    as_of: str,
-) -> dict[str, Any] | None:
-    """三口径共同窗口对齐序列 + 拆分读数（均按窗口首日归一；gap 字段 1 位小数）。"""
-    dates = sorted(d for d in long_only if d in virtual and d in paper and d <= as_of)
-    if len(dates) < 2:
-        return None
-    base = dates[0]
-    v0, l0, p0 = virtual[base], long_only[base], paper[base]
-    if not v0 or not l0 or not p0:
-        return None
-    series: list[dict[str, Any]] = [
-        {
-            "date": d,
-            "virtual_equity": round(virtual[d] / v0, 4),
-            "long_only_equity": round(long_only[d] / l0, 4),
-            "paper_equity": round(paper[d] / p0, 4),
-        }
-        for d in dates
-    ]
-    last = series[-1]
-    virtual_pct = (last["virtual_equity"] - 1.0) * 100.0
-    long_only_pct = (last["long_only_equity"] - 1.0) * 100.0
-    paper_pct = (last["paper_equity"] - 1.0) * 100.0
-    return {
-        "window_start": base,
-        "window_end": dates[-1],
-        "series": series,
-        "virtual_pct": round(virtual_pct, 2),
-        "long_only_pct": round(long_only_pct, 2),
-        "paper_pct": round(paper_pct, 2),
-        "caliber_gap_pct": round(virtual_pct - long_only_pct, 1),
-        "execution_gap_pct": round(paper_pct - long_only_pct, 1),
-        "total_gap_pct": round(virtual_pct - paper_pct, 1),
-        "note": _GAP_SPLIT_NOTE,
-    }
-
-
-def _paper_overview_block(
-    as_of: str, long_only: dict[str, float] | None = None
-) -> dict[str, Any] | None:
-    """paper 仿真净值块：equity_curve（多空记分卡）与 paper_equity 共同日期对齐。
-
-    对齐规则（计划 B3）：仅共同日期；两序列都只取 ``≤ as_of`` 的行（基期只向
-    过去回退的防前视纪律对两条曲线同样适用）。paper_equity 是绝对权益（cash +
-    持仓市值），虚拟序列是归一净值——按共同基期把 paper 缩放到虚拟净值同一
-    标尺（基期两线重合），差值才可比；``loss_pct`` = 最新共同日
-    ``(paper/virtual − 1) × 100`` 保留 1 位（**总差**，含口径差）。
-    ``long_only``（日期→只做多净值）存在时追加 ``gap_split``（三口径共同窗口，
-    口径差/真实执行差/总差）；无 paper 数据或无可对齐日期 → None（前端隐藏系列）。
-    """
-    from finance_agent.execution.store import list_paper_equity
-
-    paper_rows = [r for r in list_paper_equity() if str(r["trade_date"]) <= as_of]
-    if not paper_rows:
-        return None
-    virtual = {
-        str(r["curve_date"]): float(r["agent_nav"])
-        for r in list_equity_curve()
-        if str(r["curve_date"]) <= as_of and r["agent_nav"]
-    }
-    paper_map = {
-        str(r["trade_date"]): float(r["equity"]) for r in paper_rows if float(r["equity"]) != 0.0
-    }
-    aligned = [
-        (date, virtual[date], paper_map[date]) for date in sorted(paper_map) if date in virtual
-    ]
-    if not aligned:
-        return None
-    base_date, virtual_base, paper_base = aligned[0]
-    series: list[dict[str, Any]] = [
-        {
-            "date": date,
-            "virtual_equity": round(nav, 4),
-            "paper_equity": round(equity / paper_base * virtual_base, 4),
-        }
-        for date, nav, equity in aligned
-    ]
-    latest = series[-1]
-    loss_pct = round((latest["paper_equity"] / latest["virtual_equity"] - 1) * 100, 1)
-    return {
-        "series": series,
-        "loss_pct": loss_pct,
-        "base_date": base_date,
-        "note": _PAPER_CURVE_NOTE,
-        "gap_split": (
-            _gap_split_block(virtual, long_only, paper_map, as_of) if long_only else None
-        ),
-    }
-
-
 def _resolve_epoch_filter(version: str | None) -> tuple[int | None, bool, bool, str | None]:
-    """政策段过滤解析（fix-analysis-pipeline-gaps 1.x）。
-
-    返回 ``(version_seq, epochs_registered, cross_epoch, epoch_label)``。
-    ``version`` 语义：缺省 → 当前活跃段（已登记时），未登记/无活跃段 → 全量跨段；
-    ``"all"`` → 全量跨段；整数 → 指定段。非法值 422。
-    """
-    agents = list_agents()
-    registered = bool(agents)
-    active = next((a for a in agents if a.get("retired_at") is None), None)
-    if version is None:
-        if active is not None:
-            return (
-                int(active["version_seq"]),
-                registered,
-                False,
-                active.get("model_version"),
-            )
-        return None, registered, True, None
-    if str(version).strip().lower() == "all":
-        return None, registered, True, None
+    """政策段过滤解析（薄包装 overview.resolve_epoch_filter；非法值翻 422）。"""
     try:
-        seq = int(str(version).strip())
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="version 须为整数政策段序号或 'all'") from exc
-    agent = get_agent(seq)
-    label = agent.get("model_version") if agent else None
-    return seq, registered, False, label
+        return resolve_epoch_filter(version)
+    except InvalidVersionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/track-record/overview")
@@ -2654,117 +2495,15 @@ async def track_record_overview(
     add-paper-broker(B3):追加 `paper` 块(虚拟 eq 曲线 vs 仿真净值共同日期对齐 +
     执行损耗 loss_pct);无 paper 数据 → `paper: null`。
     """
-    version_seq, epochs_registered, cross_epoch, epoch_label = await asyncio.to_thread(
-        _resolve_epoch_filter, version
-    )
-    as_of = _track_as_of()
-    stats = await asyncio.to_thread(
-        prediction_stats,
-        source_type=source,
-        version_seq=version_seq,
-        horizon_days=DEFAULT_HORIZON_DAYS,
-        analysis_track=analysis_track,
-    )
-    settled = stats["settled"]
-    insufficient = settled < readout.MIN_SETTLED_FOR_WINRATE  # §1.9 红线唯一真相源（C6① 归一）
-    avoidance = await asyncio.to_thread(avoidance_stats, source, None, version_seq, analysis_track)
-    legacy_all = await asyncio.to_thread(
-        prediction_stats,
-        source_type=source,
-        version_seq=version_seq,
-        analysis_track=analysis_track,
-    )
-    metrics = await asyncio.to_thread(get_latest_metrics)
-    # as_of = 指标所依据净值数据日期，SHALL NOT 用快照写入日期冒充（incident 032）。
-    latest_curve_date = await asyncio.to_thread(latest_equity_date)
-    portfolio = {
-        "available": metrics is not None and latest_curve_date is not None,
-        "annual_return": metrics.get("annual_return") if metrics else None,
-        "volatility": metrics.get("volatility") if metrics else None,
-        "sharpe": metrics.get("sharpe") if metrics else None,
-        "max_drawdown": metrics.get("max_drawdown") if metrics else None,
-        "risk_score": metrics.get("risk_score") if metrics else None,
-        "risk_label": metrics.get("risk_label") if metrics else None,
-        "beta": metrics.get("beta") if metrics else None,
-        "jensen_alpha": metrics.get("jensen_alpha") if metrics else None,
-        "as_of": latest_curve_date,
-        # update-track-record-executable-caliber：本块口径 = long+short 记分卡
-        # （short 按做空记），SHALL NOT 被表述为赚钱能力（§1.25）。
-        "caliber": "long_short_scorecard",
-        "caliber_label": "多空判断力记分卡",
-        "includes_short": True,
-    }
-    # update-outcome-band-volatility-scaled（2026-11-28 拍板）：连续超额主读数 +
-    # 同窗随机基准对照 + 波动率自适应带宽披露。三者均为只读观测，不改变判定状态机；
-    # 存量 resolved 分类不回填（band_settled 只计切点后带带宽落库的行）。
-    baseline = await asyncio.to_thread(same_window_baseline)
-    # 显著性门槛同 §1.9④（settled<10 只披露样本与去重标的数，不报均值/胜率措辞）
-    continuous = {
-        "n": stats["excess_n"],
-        "mean_excess": None if insufficient else stats["avg_excess"],
-        "median_excess": None if insufficient else stats["excess_median"],
-        "std": None if insufficient else stats["excess_std"],
-        "t_stat": None if insufficient else stats["excess_t"],
-        "excess_win_rate": None if insufficient else stats["excess_win_rate"],
-        "distinct_symbols": stats["distinct_symbols"],
-        "population": "long/short 日主已判定（resolved_win/loss/neutral）",
-    }
-    # update-track-record-executable-caliber：只做多可执行口径先算（paper 的
-    # gap_split 需要它的日期→净值序列）。
-    executable = await asyncio.to_thread(_executable_overview_block, as_of)
-    long_only_map = {
-        str(p["date"]): float(p["agent_nav"]) for p in (executable or {}).get("series", [])
-    }
-    return {
-        **stats,
-        "source_type": source,
-        "insufficient_sample": insufficient,
-        "as_of": as_of,
-        "disclaimer": _DISCLAIMER,
-        "win_rate": None if insufficient else stats["win_rate"],
-        "portfolio": portfolio,
-        # 只做多可执行净值（赚钱口径）+ 方向分拆胜率（判断力口径，§1.25）
-        "executable": executable,
-        "win_rate_by_direction": await asyncio.to_thread(
-            direction_win_rate,
-            source,
-            None,
-            version_seq,
+    try:
+        return await asyncio.to_thread(
+            build_track_record_overview,
+            source=source,
+            version=version,
             analysis_track=analysis_track,
-        ),
-        # 三口径净值：记分卡 vs 仿真成交 + 共同窗口拆分（口径差 / 真实执行差 / 总差）
-        "paper": await asyncio.to_thread(_paper_overview_block, as_of, long_only_map or None),
-        # update-outcome-band-volatility-scaled：连续超额 / 同窗随机基准 / 带宽口径
-        "continuous": continuous,
-        "baseline": baseline,
-        "band": {
-            "mode": "vol_scaled",
-            "floor": 0.015,
-            "vol_multiplier": 0.5,
-            "vol_window_days": 20,
-            "fallback_band": 0.02,
-            "settled_with_band": stats["band_settled"],
-            "cutover": "2026-11-28",
-        },
-        "version_seq": version_seq,
-        "epochs_registered": epochs_registered,
-        "cross_epoch": cross_epoch,
-        "epoch_label": epoch_label,
-        "analysis_track": analysis_track,
-        "versions": await asyncio.to_thread(list_agents),
-        # Δ2 口径字段：回避正确率独立（门控同胜率）+ 头条窗口 + 跨口径存量披露
-        # 门槛 10 唯一真相源：outcome/track_record/readout.MIN_SETTLED_FOR_WINRATE（C6① 归一；
-        # evals/outcome/caliber 反向 re-export，口径变更只改 readout 与 metrics.md §1.9④）。
-        "avoidance": {
-            **avoidance,
-            "avoidance_rate": readout.gate_rate(avoidance["avoidance_rate"], avoidance["settled"]),
-        },
-        "caliber_horizon": DEFAULT_HORIZON_DAYS,
-        "legacy_settled": legacy_all["settled"] - stats["settled"],
-        # update-track-record-display-clarity：旧口径 open 计数（差值法，与 legacy_settled 对称；
-        # 披露行双计数治「无存量」与全部 tab 内旧口径行的观感矛盾）
-        "legacy_open": max(0, legacy_all["open"] - stats["open"]),
-    }
+        )
+    except InvalidVersionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/track-record/equity-curve")

@@ -344,6 +344,38 @@ def compute_metrics_from_marks(
     )
 
 
+def _load_mark_context(
+    db_path: Any = None,
+    *,
+    exclude_neutral: bool = True,
+    exclude_short: bool = False,
+    exclude_version_not: int | None = None,
+    exclude_track_not: str | None = None,
+) -> tuple[list[dict[str, Any]], set[str], dict[str, str]]:
+    """统一加载 daily_marks + 排除集合 + 标的映射（调用期读 DB 路径）。"""
+    from finance_agent.outcome.track_record.model import (
+        duplicate_prediction_ids,
+        list_daily_marks,
+        prediction_ids_by_direction,
+        prediction_ids_not_in_track,
+        prediction_ids_not_in_version,
+        prediction_symbols,
+    )
+
+    marks = list_daily_marks(db_path=db_path)
+    excl: set[str] = set()
+    if exclude_neutral:
+        excl |= prediction_ids_by_direction("neutral", db_path=db_path)
+    if exclude_short:
+        excl |= prediction_ids_by_direction("short", db_path=db_path)
+    excl |= duplicate_prediction_ids(db_path=db_path)
+    if exclude_version_not is not None:
+        excl |= prediction_ids_not_in_version(exclude_version_not, db_path=db_path)
+    if exclude_track_not is not None:
+        excl |= prediction_ids_not_in_track(exclude_track_not, db_path=db_path)
+    return marks, excl, prediction_symbols(db_path=db_path)
+
+
 def build_equity_curve_points(
     db_path: Any = None,
     calendar_dates: list[str] | None = None,
@@ -360,29 +392,18 @@ def build_equity_curve_points(
     观点（fix-analysis-pipeline-gaps 1.x：按段起算，净值为段内口径）；
     ``exclude_track_not`` 给定时额外排除该分析轨道以外的观点（5.x 同款）。
     """
-    from finance_agent.outcome.track_record.model import (
-        duplicate_prediction_ids,
-        list_daily_marks,
-        prediction_ids_by_direction,
-        prediction_ids_not_in_track,
-        prediction_ids_not_in_version,
-        prediction_symbols,
+    marks, excl, symbols = _load_mark_context(
+        db_path,
+        exclude_neutral=True,
+        exclude_version_not=exclude_version_not,
+        exclude_track_not=exclude_track_not,
     )
-
-    marks = list_daily_marks(db_path=db_path)
-    excl = prediction_ids_by_direction("neutral", db_path=db_path) | duplicate_prediction_ids(
-        db_path=db_path
-    )
-    if exclude_version_not is not None:
-        excl = excl | prediction_ids_not_in_version(exclude_version_not, db_path=db_path)
-    if exclude_track_not is not None:
-        excl = excl | prediction_ids_not_in_track(exclude_track_not, db_path=db_path)
     return compute_metrics_from_marks(
         marks,
         calendar_dates=calendar_dates,
         benchmark_by_date=benchmark_by_date,
         exclude_prediction_ids=excl,
-        symbol_by_prediction=prediction_symbols(db_path=db_path),
+        symbol_by_prediction=symbols,
     ).nav_points
 
 
@@ -395,23 +416,11 @@ def build_long_only_nav_points(db_path: Any = None) -> list[dict[str, Any]]:
     不参与。首盯市日归一 1.0。按需从 ``daily_marks`` 计算，不落表、不改
     ``equity_curve`` 持久化口径（后者仍是多空判断力记分卡）。
     """
-    from finance_agent.outcome.track_record.model import (
-        duplicate_prediction_ids,
-        list_daily_marks,
-        prediction_ids_by_direction,
-        prediction_symbols,
-    )
-
-    marks = list_daily_marks(db_path=db_path)
-    excl = (
-        prediction_ids_by_direction("neutral", db_path=db_path)
-        | prediction_ids_by_direction("short", db_path=db_path)
-        | duplicate_prediction_ids(db_path=db_path)
-    )
+    marks, excl, symbols = _load_mark_context(db_path, exclude_neutral=True, exclude_short=True)
     rets = daily_portfolio_returns(
         marks,
         exclude_prediction_ids=excl,
-        symbol_by_prediction=prediction_symbols(db_path=db_path),
+        symbol_by_prediction=symbols,
     )
     nav = 1.0
     points: list[dict[str, Any]] = []
