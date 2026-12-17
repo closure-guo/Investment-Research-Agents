@@ -50,7 +50,7 @@ import time
 import urllib.request
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 EXIT_OK = 0
@@ -59,6 +59,7 @@ EXIT_FAILED = 2
 
 BACKEND_BASE_URL = "http://127.0.0.1:8000"
 SESSIONS_URL = f"{BACKEND_BASE_URL}/api/sessions"
+JOBS_URL = f"{BACKEND_BASE_URL}/api/v1/ops/jobs"
 FRONTEND_URL = "http://localhost:5173/"
 RUNTIME_PREFIX = "data/"
 
@@ -81,6 +82,12 @@ HTTP_TIMEOUT_S = 5.0
 RESTART_WAIT_S = 5.0
 RESTART_TIMEOUT_S = 300.0
 BACKUP_SUFFIX = ".deploy-bak-"
+
+# 交易日重启禁区（Asia/Shanghai；红线 issue #455）：日批窗口与 cohort/日报窗口内禁止重建/重启
+BLACKOUT_WINDOWS: tuple[tuple[str, str, str], ...] = (
+    ("日批窗口", "15:30", "17:10"),
+    ("cohort/日报窗口", "17:55", "20:45"),
+)
 
 
 # ── 纯函数：前置检查的分类与计划（便于单测） ──
@@ -117,6 +124,74 @@ def check_running_sessions(payload: object | None) -> RunningSessionsCheck:
         )
         running.append(f"{identifier} ({detail})" if detail else identifier)
     return RunningSessionsCheck(reachable=True, running=tuple(running))
+
+
+@dataclass(frozen=True)
+class RunningJobsCheck:
+    """①b running 作业门禁结论。reachable=False 表示 /api/v1/ops/jobs 不可达。"""
+
+    reachable: bool
+    running: tuple[str, ...] = ()
+
+
+def check_running_jobs(payload: object | None) -> RunningJobsCheck:
+    """判定 ①b running 作业门禁（纯函数；payload=None 表示后端不可达）。
+
+    消费 ``GET /api/v1/ops/jobs`` 载荷：``jobs[].last_run.status == "running"`` 或
+    ``jobs[].history`` 中出现 running 行即视为运行中。期望形状
+    ``{"jobs": [{"job_id": ..., "last_run": {...}|None, "history": [...]}]}``。
+    """
+    if payload is None or not isinstance(payload, dict):
+        return RunningJobsCheck(reachable=False)
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list):
+        return RunningJobsCheck(reachable=False)
+    running: list[str] = []
+    for index, job in enumerate(jobs):
+        if not isinstance(job, dict):
+            continue
+        last_run = job.get("last_run")
+        history = job.get("history")
+        rows = [last_run] + (history if isinstance(history, list) else [])
+        if any(
+            isinstance(row, dict) and str(row.get("status", "")).strip().lower() == "running"
+            for row in rows
+        ):
+            running.append(str(job.get("job_id") or job.get("label") or f"<job-{index}>"))
+    return RunningJobsCheck(reachable=True, running=tuple(running))
+
+
+@dataclass(frozen=True)
+class BlackoutCheck:
+    """①c 交易日重启禁区结论。``window`` 为空串表示不在禁区内。"""
+
+    in_window: bool
+    window: str = ""
+    trading_day: bool = False
+
+
+def is_trading_day(day: date, calendar: Sequence[str]) -> bool:
+    """``calendar`` 为升序交易日 ISO 日期列表；覆盖范围内按日历判，缺覆盖回退工作日。"""
+    if calendar:
+        text = day.isoformat()
+        if calendar[0] <= text <= calendar[-1]:
+            return text in set(calendar)
+    return day.weekday() < 5
+
+
+def check_blackout_window(now: datetime, calendar: Sequence[str]) -> BlackoutCheck:
+    """判定 ①c 交易日重启禁区（纯函数；``now`` 须为北京时间，交易日按日历/工作日判）。
+
+    禁区为半开区间 ``[start, end)``：日批 15:30–17:10、cohort/日报 17:55–20:45。
+    """
+    trading = is_trading_day(now.date(), calendar)
+    if not trading:
+        return BlackoutCheck(in_window=False, trading_day=False)
+    hhmm = now.strftime("%H:%M")
+    for label, start, end in BLACKOUT_WINDOWS:
+        if start <= hhmm < end:
+            return BlackoutCheck(in_window=True, window=f"{label} {start}–{end}", trading_day=True)
+    return BlackoutCheck(in_window=False, trading_day=True)
 
 
 def classify_wip_overlap(
@@ -297,6 +372,39 @@ def fetch_sessions(url: str = SESSIONS_URL, timeout: float = HTTP_TIMEOUT_S) -> 
     return payload if isinstance(payload, list) else None
 
 
+def fetch_jobs(url: str = JOBS_URL, timeout: float = HTTP_TIMEOUT_S) -> object | None:
+    """GET /api/v1/ops/jobs → JSON；不可达 / 非 200 / 形状非法 → None（视为栈已停）。"""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 - 固定本机回环地址
+            if int(response.status) != 200:
+                return None
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(payload, dict) and isinstance(payload.get("jobs"), list):
+        return payload
+    return None
+
+
+def now_beijing() -> datetime:
+    """当前北京时间（Asia/Shanghai，带时区）。"""
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(ZoneInfo("Asia/Shanghai"))
+
+
+def default_trade_calendar() -> tuple[str, ...]:
+    """快照 meta 的交易日历（升序 ISO 日期）；缺失/读取失败 → 空元组（回退工作日判定）。"""
+    try:
+        from finance_agent.data.kline_freshness import load_trade_calendar_days
+    except Exception:  # noqa: BLE001 - 日历只作守卫输入，任何读取失败都降级为空
+        return ()
+    try:
+        return tuple(load_trade_calendar_days())
+    except Exception:  # noqa: BLE001
+        return ()
+
+
 def _http_status(url: str, timeout: float = HTTP_TIMEOUT_S) -> int | None:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 - 固定本机回环地址
@@ -368,6 +476,9 @@ def deploy(
     dry_run: bool = False,
     allow_stash: bool = False,
     fetch_sessions: Callable[[], object | None] = fetch_sessions,
+    fetch_jobs: Callable[[], object | None] = fetch_jobs,
+    now: Callable[[], datetime] = now_beijing,
+    trade_calendar: Callable[[], Sequence[str]] = default_trade_calendar,
     backend_probe: Callable[[], int | None] = probe_backend,
     frontend_probe: Callable[[], int | None] = probe_frontend,
     restart: Callable[[Path, Sequence[str]], int] = restart_app_containers,
@@ -396,6 +507,30 @@ def deploy(
         )
     else:
         log("[deploy] ① running 门禁: 通过（后端可达，无 running 会话）")
+
+    # ①b running 作业门禁（issue #455 红线）：后端可达且存在 running 作业 → 中止
+    jobs_gate = check_running_jobs(fetch_jobs())
+    if jobs_gate.reachable and jobs_gate.running:
+        log("[deploy] ✗ 前置拒绝（①b running 作业门禁）：存在运行中作业，仓库红线禁止推进/重启")
+        for job in jobs_gate.running:
+            log(f"[deploy]   - 作业 {job}")
+        log("[deploy] 处置：等作业结束（或经用户确认）后再部署")
+        return EXIT_REFUSED
+    if not jobs_gate.reachable:
+        log(
+            "[deploy] ! 作业状态不可达（GET /api/v1/ops/jobs）：视为栈已停（无 running 作业），继续"
+        )
+    else:
+        log("[deploy] ①b running 作业门禁: 通过（后端可达，无 running 作业）")
+
+    # ①c 交易日重启禁区（issue #455 红线）：日批 / cohort 窗口内禁止重建/重启
+    blackout = check_blackout_window(now(), trade_calendar())
+    if blackout.in_window:
+        log(
+            f"[deploy] ✗ 前置拒绝（①c 交易日重启禁区）：{blackout.window} 内禁止重建/重启（仓库红线，issue #455）"
+        )
+        return EXIT_REFUSED
+    log("[deploy] ①c 交易日重启禁区: 通过（不在日批/cohort 窗口内）")
 
     # ② 版本比对：先 fetch；HEAD == origin/main → 已最新，跳过拉取只跑探针（幂等）
     fetched = _run_git(["fetch", "origin"], repo)

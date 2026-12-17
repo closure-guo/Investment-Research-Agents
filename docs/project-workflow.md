@@ -40,7 +40,7 @@
   │                    │                                         │
   │                    ▼                                         │
   │  ④.5 E2E 门禁（仅交互类变更）                                 │
-  │     cd e2e && npx playwright test（stub 套件）               │
+  │     cd tests/e2e/playwright && npx playwright test（默认套件）│
   │     全绿 → 进 ⑤                                             │
   │     红 → playwright-debugger 诊断 → 打回 ③                  │
   │     禁止带病进人工验证                                       │
@@ -161,7 +161,7 @@ openspec validate <change-id> --strict
 
 ### Step 2: writing-plans — 拆执行计划
 
-**Skill**: `superpowers:writing-plans`
+**Skill**: `writing-plans`
 
 **输入**: delta spec（Step 1 产物）
 **输出**: `docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md`
@@ -175,7 +175,7 @@ openspec validate <change-id> --strict
      1. `playwright-test-generator` 配合 Playwright MCP/CLI 真实探索浏览器，获取真实 DOM 快照（无 MCP/CLI 时 generator 退化为静态快照，探索不到弹窗和多步流程，必须先配好）
      2. 人工审批场景方案后再落 spec
      3. 从真实快照提取稳定 selector（data-testid > role+name > placeholder），禁止盲写
-     4. 写失败的 Playwright spec（`e2e/tests/*.spec.ts`）→ 实现 → spec 转绿，与单测同一 TDD 纪律
+     4. 写失败的 Playwright spec（`tests/e2e/playwright/tests/*.spec.ts`）→ 实现 → spec 转绿，与单测同一 TDD 纪律
    - spec 写作红线见 §5.5，工具链纪律见 §5.6
 4. 自审：spec 覆盖率检查、占位符扫描、类型一致性检查
 5. 保存计划文件
@@ -186,7 +186,7 @@ openspec validate <change-id> --strict
 ````markdown
 # <Feature Name> Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development
+> **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development
 
 **Goal:** [一句话描述]
 
@@ -249,7 +249,7 @@ git commit -m "feat: add specific feature"
 
 ### Step 3: subagent-driven-development — 执行
 
-**Skill**: `superpowers:subagent-driven-development`
+**Skill**: `subagent-driven-development`
 
 **输入**: Step 2 的计划文件
 **输出**: 代码 + 测试 + git commits
@@ -291,7 +291,7 @@ git commit -m "feat: add specific feature"
   - 如有问题: 派发一个 fix subagent 处理全部问题
   │
   ▼
-使用 superpowers:finishing-a-development-branch 完成分支
+使用 finishing-a-development-branch 完成分支
 ```
 
 **E2E spec 任务卡的附加质量门禁**（嵌入上述循环，替代临时审查方式）:
@@ -325,7 +325,7 @@ git commit -m "feat: add specific feature"
 
 ### Step 4: verification-before-completion — 验证
 
-**Skill**: `superpowers:verification-before-completion`
+**Skill**: `verification-before-completion`
 
 **铁律**: 没有新鲜验证证据，不得声称任何完成状态。
 
@@ -362,14 +362,14 @@ git commit -m "feat: add specific feature"
 **操作**:
 
 ```bash
-cd e2e && npx playwright test
+cd tests/e2e/playwright && npx playwright test
 ```
 
-stub 套件（后端以 `TESTING=1` 启动，独立测试库 + LLM 可控 stub，见 [docs/design/E2E测试实现方案-finance_analysis_agent.md](design/E2E测试实现方案-finance_analysis_agent.md)），确定性、秒级-分钟级完成。
+默认 stub 套件（后端以 `TESTING=1` 启动，独立测试库 + LLM 可控 stub，见 [docs/design/E2E测试实现方案-finance_analysis_agent.md](design/E2E测试实现方案-finance_analysis_agent.md)），确定性、秒级-分钟级完成。其余 14 个专属套件按 `--config=playwright.<suite>.config.ts` 单独跑；config 分工、端口对与库隔离见 §5.6 表（CI 顺序见 `e2e-playwright.yml`）。
 
 **通过标准**: 全绿。
 
-**失败处理**: 任一 spec 红 → 先用 `playwright-debugger` 生成根因诊断（证据在 `e2e/playwright-report/` 的 trace/截图），再打回 Step 3 修复，禁止带病进人工验证。
+**失败处理**: 任一 spec 红 → 先用 `playwright-debugger` 生成根因诊断（证据在 `tests/e2e/playwright/playwright-report/` 的 trace/截图），再打回 Step 3 修复，禁止带病进人工验证。
 
 **证据要求**: playwright-report 路径记入验证材料（人工验证报告 §异常记录 引用）。
 
@@ -456,7 +456,7 @@ stub 套件（后端以 `TESTING=1` 启动，独立测试库 + LLM 可控 stub�
 **流程**:
 
 ```
-superpowers:systematic-debugging
+systematic-debugging
   │
   ├─ Phase 1: 根因调查
   │   读错误信息 → 稳定复现 → 检查最近变更 → 多组件系统加诊断 → 追踪数据流
@@ -607,25 +607,38 @@ Task 3: in progress
 
 **定位**: e2e-skills 工具链是工作流中浏览器交互层测试的唯一纪律——spec 的生成、审查、诊断分别由 `playwright-test-generator`、`scan.sh` + `e2e-reviewer`、`playwright-debugger` 承担，嵌入 Superpowers 管线的 §3 Step 2 / Step 3 / Step 4.5。单元与集成测试仍走 TDD 五步纪律（§3 Step 2 计划模板），e2e-skills 只接管浏览器层。
 
-**目录结构**（E2E 为独立 TS 项目，与前后端语言解耦）:
+**目录结构**（`tests/e2e/playwright/`，独立 TS Playwright 项目）:
 
 ```
-finance_analysis_agent/
-├── backend/                 # FastAPI（不动）
-├── frontend/                # React（不动）
-└── e2e/                     # 独立 TS Playwright 项目
-    ├── package.json
-    ├── playwright.config.ts
-    ├── .auth/               # 登录态 storageState（gitignore）
-    ├── fixtures/
-    │   └── seed.ts          # 测试数据准备（request 上下文直接调 API）
-    ├── tests/
-    │   ├── smoke.spec.ts        # 冒烟：页面可达
-    │   ├── streaming.spec.ts    # 流式分析核心链路
-    │   ├── contract.spec.ts     # 前后端网络契约
-    │   └── interaction.spec.ts  # 交互状态（loading/颜色/禁用态）
-    └── playwright-report/   # 失败证据（gitignore）
+tests/e2e/playwright/
+├── package.json / package-lock.json
+├── playwright.config.ts          # 默认 stub 套件（端口对 8000/5173）
+├── playwright.*.config.ts        # 14 个专属套件 config（下表）
+├── test-env.ts、global-setup-*.ts
+├── scripts/                      # dev-supervisor.mjs 等
+├── tests/                        # 65 个 *.spec.ts
+└── playwright-report/            # 失败证据（gitignore）
 ```
+
+**config 分工**（本机与生产容器共存时先看此表：默认 config 的 `reuseExistingServer: !CI` 会复用 8000/5173 上的生产栈）：
+
+| config | 端口对（后端/前端） | 跑什么 / 何时用 |
+|---|---|---|
+| `playwright.config.ts` | 8000/5173（`E2E_BACKEND_PORT` / `E2E_FRONTEND_PORT` 可换，如 8010/5183） | 默认 stub 门禁；本机 8000/5173 被生产容器占用时先停容器或换端口对 |
+| `playwright.timeline.config.ts` | 8001–8003 / 5174–5176 | 时间轴 / 管线 / AG-UI 工具调用 / 报告导出族（STUB_SCENARIO=tool_call/pipeline/llm_failure） |
+| `playwright.resilience.config.ts` | 8002/5177 | `harden-react-path-resilience.spec.ts` |
+| `playwright.track-record.config.ts` | 8004/5177 | 战绩页套件 |
+| `playwright.eval-ops.config.ts` | 8005/5178 | 评估/运维控制台 |
+| `playwright.operator.config.ts` | 8006/5179 | operator 套件（STUB_SCENARIO=operator） |
+| `playwright.ui-baseline.config.ts` | 8006/5179 | 视觉基线（单 worker；未设 `BASELINE_DIR` 自跳过） |
+| `playwright.harvest.config.ts` | 8007/5180 | 因子收割 |
+| `playwright.ingest.config.ts` | 8007/5180 | 研报入库（`research-ingest.spec.ts`） |
+| `playwright.monitor-disk.config.ts` | 8008/5181 | 磁盘监控 |
+| `playwright.factor-stop.config.ts` | 8009/5182 | 因子研发「停止」按钮（防误连生产停看护） |
+| `playwright.composer.config.ts` | 独立端口对（见 config 注释） | composer 统计条 / LLM 设置面板 |
+| `playwright.isolated.config.ts` | 8001/5174 | 隔离端口 API 基址注入；不排 timeline spec 族——全量门禁勿单用它 |
+| `playwright.debug.config.ts` | 复用 Docker 8000/5173 | `debug-*.spec.ts` 调试 |
+| `playwright.manual.config.ts` | localhost:5173 | 手动调试 |
 
 **工具链纪律**（执行时必须遵守）:
 
@@ -658,7 +671,7 @@ npx skills add voidmatcha/e2e-skills -g --all
 
 | 阶段 | 内容 | 验收标准 |
 |---|---|---|
-| P1 骨架（半天） | e2e/ 初始化、双 webServer、/health 端点、TESTING 开关、冒烟 spec | `npx playwright test` 全链路拉起并跑通 smoke |
+| P1 骨架（半天） | `tests/e2e/playwright/` 初始化、双 webServer、/health 端点、TESTING 开关、冒烟 spec | `npx playwright test` 全链路拉起并跑通 smoke |
 | P2 核心链路（1 天） | LLM stub、streaming.spec 三个场景（正常/中断/异常）、contract.spec | 流式行为被确定性验证；断开后端，测试变红 |
 | P3 质量工具链（半天） | 装 e2e-skills、跑 scan + reviewer、AGENTS.md 规范落地 | 存量测试 P0 清零 |
 | P4 CI（半天） | GitHub Actions、trace artifact、@live nightly | PR 上自动跑，失败可查证据 |

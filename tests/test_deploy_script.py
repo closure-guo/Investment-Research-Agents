@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from scripts.deploy import (
+    check_blackout_window,
+    check_running_jobs,
     check_running_sessions,
     classify_wip_overlap,
     deploy,
@@ -169,11 +173,18 @@ class FakeStack:
         self,
         *,
         sessions: object = _MISSING,
+        jobs: object = _MISSING,
+        now: datetime | None = None,
+        calendar: Sequence[str] = (),
         backend: Sequence[int | None] = (200,),
         frontend: Sequence[int | None] = (200,),
         restart_rc: int = 0,
     ) -> None:
         self.sessions = {"sessions": []} if sessions is _MISSING else sessions
+        self.jobs = {"jobs": []} if jobs is _MISSING else jobs
+        # 默认时钟：周六上午（非交易日 → 不触发交易日重启禁区）
+        self.now = now or datetime(2026, 1, 3, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+        self.calendar = tuple(calendar)
         self.backend = _Seq(backend)
         self.frontend = _Seq(frontend)
         self._restart_rc = restart_rc
@@ -185,6 +196,15 @@ class FakeStack:
     def fetch_sessions(self) -> object:
         self.sessions_calls += 1
         return self.sessions
+
+    def fetch_jobs(self) -> object:
+        return self.jobs
+
+    def current_time(self) -> datetime:
+        return self.now
+
+    def trade_calendar(self) -> Sequence[str]:
+        return self.calendar
 
     def probe_backend(self) -> int | None:
         return self.backend()
@@ -205,6 +225,9 @@ class FakeStack:
             "dry_run": dry_run,
             "allow_stash": allow_stash,
             "fetch_sessions": self.fetch_sessions,
+            "fetch_jobs": self.fetch_jobs,
+            "now": self.current_time,
+            "trade_calendar": self.trade_calendar,
             "backend_probe": self.probe_backend,
             "frontend_probe": self.probe_frontend,
             "restart": self.restart,
@@ -694,3 +717,119 @@ def test_data_prefix_non_db_file_not_in_runtime_plan():
     assert plan.move_aside == ()
     assert plan.discard == ()
     assert plan.blocked == ("data/config.json",)
+
+
+# ── ①b running 作业门禁 + ①c 交易日重启禁区 ──
+
+
+class TestCheckRunningJobs:
+    def test_reachable_with_running_job(self):
+        got = check_running_jobs(
+            {
+                "jobs": [
+                    {"job_id": "settle_daily", "last_run": {"run_id": 1, "status": "running"}},
+                    {"job_id": "factor_decay_monitor", "last_run": {"run_id": 2, "status": "ok"}},
+                ]
+            }
+        )
+        assert got.reachable is True
+        assert got.running == ("settle_daily",)
+
+    def test_running_only_in_history_counts(self):
+        got = check_running_jobs(
+            {
+                "jobs": [
+                    {"job_id": "cohort_daily", "last_run": None, "history": [{"status": "running"}]}
+                ]
+            }
+        )
+        assert got.reachable is True
+        assert got.running == ("cohort_daily",)
+
+    def test_reachable_without_running(self):
+        got = check_running_jobs({"jobs": [{"job_id": "a", "last_run": {"status": "ok"}}]})
+        assert (got.reachable, got.running) == (True, ())
+
+    def test_unreachable_payload_none(self):
+        got = check_running_jobs(None)
+        assert (got.reachable, got.running) == (False, ())
+
+
+class TestCheckBlackoutWindow:
+    TZ = ZoneInfo("Asia/Shanghai")
+    CAL = ("2026-12-17", "2026-12-18")  # 周四、周五均为交易日
+
+    def at(self, hh: int, mm: int) -> datetime:
+        return datetime(2026, 12, 17, hh, mm, tzinfo=self.TZ)
+
+    def test_trading_day_in_daily_batch_window(self):
+        got = check_blackout_window(self.at(15, 30), self.CAL)
+        assert got.in_window is True
+        assert "日批" in got.window
+
+    def test_trading_day_in_cohort_window(self):
+        got = check_blackout_window(self.at(18, 0), self.CAL)
+        assert got.in_window is True
+        assert "cohort" in got.window
+
+    def test_outside_windows_allowed(self):
+        for hh, mm in [(10, 0), (15, 29), (17, 10), (17, 54), (20, 45), (23, 0)]:
+            got = check_blackout_window(self.at(hh, mm), self.CAL)
+            assert got.in_window is False, (hh, mm)
+
+    def test_weekend_not_trading_day(self):
+        sat = datetime(2026, 12, 19, 16, 0, tzinfo=self.TZ)
+        got = check_blackout_window(sat, self.CAL)
+        assert (got.in_window, got.trading_day) == (False, False)
+
+    def test_holiday_inside_calendar_range_not_trading(self):
+        cal = ("2026-12-17", "2026-12-21")
+        holiday = datetime(2026, 12, 18, 16, 0, tzinfo=self.TZ)  # 区间内但不在日历 → 休市
+        got = check_blackout_window(holiday, cal)
+        assert (got.in_window, got.trading_day) == (False, False)
+
+    def test_empty_calendar_falls_back_to_weekday(self):
+        got = check_blackout_window(self.at(16, 0), ())
+        assert (got.in_window, got.trading_day) == (True, True)
+
+
+class TestJobsAndWindowGates:
+    def test_running_job_aborts_before_any_change(self, sandbox):
+        sandbox.incoming({"src/app.py": "v2\n"})
+        before = sandbox.snapshot()
+        stack = FakeStack(
+            jobs={"jobs": [{"job_id": "settle_daily", "last_run": {"status": "running"}}]}
+        )
+        out: list[str] = []
+        assert deploy(sandbox.work, **stack.deploy_kwargs(out)) == 1
+        assert "settle_daily" in "\n".join(out)
+        assert sandbox.snapshot() == before
+        assert stack.backend.calls == 0 and stack.restart_calls == 0
+
+    def test_blackout_window_aborts_before_any_change(self, sandbox):
+        sandbox.incoming({"src/app.py": "v2\n"})
+        before = sandbox.snapshot()
+        stack = FakeStack(
+            now=datetime(2026, 12, 17, 15, 45, tzinfo=ZoneInfo("Asia/Shanghai")),
+            calendar=("2026-12-17",),
+        )
+        out: list[str] = []
+        assert deploy(sandbox.work, **stack.deploy_kwargs(out)) == 1
+        assert "重启禁区" in "\n".join(out)
+        assert sandbox.snapshot() == before
+        assert stack.backend.calls == 0 and stack.restart_calls == 0
+
+    def test_jobs_unreachable_continues_with_note(self, sandbox):
+        stack = FakeStack(jobs=None)
+        out: list[str] = []
+        assert deploy(sandbox.work, **stack.deploy_kwargs(out)) == 0
+        assert "作业状态不可达" in "\n".join(out)
+
+    def test_trading_day_outside_window_continues(self, sandbox):
+        stack = FakeStack(
+            now=datetime(2026, 12, 17, 10, 0, tzinfo=ZoneInfo("Asia/Shanghai")),
+            calendar=("2026-12-17",),
+        )
+        out: list[str] = []
+        assert deploy(sandbox.work, **stack.deploy_kwargs(out)) == 0
+        assert "禁区: 通过" in "\n".join(out)
