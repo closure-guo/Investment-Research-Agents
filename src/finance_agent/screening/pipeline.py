@@ -29,30 +29,26 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
+from finance_agent.data import market_clock
 from finance_agent.data.snapshot import (
     SnapshotNotFreshError,
     count_delisted_masters,
-    get_all_meta,
     latest_snapshot_date,
     read_universe,
 )
 from finance_agent.factors import constraints as factor_constraints
+from finance_agent.factors import panel as factors_panel
 from finance_agent.factors.dsl import collect_fields, parse
 from finance_agent.factors.eval_engine import (
     OPTIONAL_PANEL_FIELDS,
     MarketPanel,
-    build_panel_from_rows,
 )
-from finance_agent.factors.eval_engine import PANEL_FIELDS as _PANEL_FIELDS
 from finance_agent.factors.library import list_active_factors
 from finance_agent.screening import constraints, rules_config
 from finance_agent.screening.candidate_llm import (
@@ -137,41 +133,13 @@ def _canonical_date(value: str, field_name: str) -> str:
 
 
 def _parse_calendar_entries(raw: str | None) -> list[str]:
-    """``trade_calendar`` 原始值 → 规范 ``YYYY-MM-DD`` 升序去重列表。
-
-    缺失/空/坏 JSON/非数组 → ``[]``；数组内不可解析项跳过（与 filters 日历消费
-    同纪律）。严格版（日批）与容错版（时效性校验）共用本解析。
-    """
-    days: list[str] = []
-    if raw:
-        try:
-            decoded = json.loads(raw)
-        except ValueError:
-            return []
-        if isinstance(decoded, list):
-            for entry in decoded:
-                text = str(entry)
-                try:
-                    parsed = date.fromisoformat(text)
-                except ValueError:
-                    continue
-                if parsed.isoformat() == text:
-                    days.append(text)
-    return sorted(set(days))
+    """``trade_calendar`` 原始值 → 规范 ``YYYY-MM-DD`` 升序去重列表（委托公共解析）。"""
+    return market_clock.parse_trade_calendar(raw)
 
 
 def _read_trade_calendar(snapshot_db_path: str | Path | None) -> list[str]:
-    """快照 meta ``trade_calendar``（JSON 数组）→ 规范交易日升序列表（严格版）。
-
-    缺失/不可解析/非数组/无有效日期项 → ``ValueError``（fail loud：L1 上市天数与
-    事件时效判定都依赖交易日轴，缺历不猜）。
-    """
-    days = _parse_calendar_entries(get_all_meta(snapshot_db_path).get("trade_calendar"))
-    if not days:
-        raise ValueError(
-            "快照 meta 缺 trade_calendar（交易日历）：拒绝在没有交易日轴的情况下跑日批"
-        )
-    return days
+    """快照 meta ``trade_calendar`` 严格版（委托 ``load_trade_calendar_strict``）。"""
+    return market_clock.load_trade_calendar_strict(snapshot_db_path)
 
 
 def read_snapshot_calendar(snapshot_db_path: str | Path | None = None) -> list[str] | None:
@@ -181,45 +149,20 @@ def read_snapshot_calendar(snapshot_db_path: str | Path | None = None) -> list[s
     ``None``——调用方的时效性校验在无日历时把「新事件」下界退化为当日（保守下限
     不猜，见 ``_recent_event_bound``），不因缺历拒绝整次分析。
     """
-    return _parse_calendar_entries(get_all_meta(snapshot_db_path).get("trade_calendar")) or None
+    return market_clock.load_trade_calendar_tolerant(snapshot_db_path)
 
 
 def _build_default_panel(
     as_of: str, calendar: Sequence[str], snapshot_db_path: str | Path | None
 ) -> MarketPanel:
-    """缺省面板：快照库最近 ``DEFAULT_PANEL_LOOKBACK_DAYS`` 个交易日逐日读取拼装。
-
-    extend-factor-library-coverage：逐日 chunk 携带的可选参考字段（``float_cap`` /
-    ``turnover`` / ``listed_days``）与 ``groups``（行业标签）一并拼装——不拼会在
-    选股面板上静默丢掉参考字段（闸①拒收与 L2 缺口披露都会失真）。
-    """
+    """缺省面板：按交易日历截最近 ``DEFAULT_PANEL_LOOKBACK_DAYS`` 日，
+    经公共 ``factors.panel.load_panel(dates=)`` 一次加载（含 rows_present/可选字段/分组）。"""
     dates = [day for day in calendar if day <= as_of][-DEFAULT_PANEL_LOOKBACK_DAYS:]
     if as_of not in dates:
         raise ValueError(
             f"交易日历不含 as_of={as_of}：无法重建面板（快照新鲜度检查已通过，不应发生）"
         )
-    chunks = [
-        build_panel_from_rows(pd.DataFrame(read_universe(day, db_path=snapshot_db_path)))
-        for day in dates
-    ]
-    optional_names = [name for name in chunks[0].fields if name not in _PANEL_FIELDS]
-    fields = {
-        name: pd.concat([chunk.fields[name] for chunk in chunks]).sort_index()
-        for name in [*_PANEL_FIELDS, *optional_names]
-    }
-    groups: dict[str, pd.DataFrame] | None = None
-    first_groups = chunks[0].groups
-    if first_groups:
-        collected: dict[str, list[pd.DataFrame]] = {}
-        for key in first_groups:
-            frames: list[pd.DataFrame] = []
-            for chunk in chunks:
-                if chunk.groups is None or key not in chunk.groups:
-                    continue
-                frames.append(chunk.groups[key])
-            collected[key] = frames
-        groups = {key: pd.concat(frames).sort_index() for key, frames in collected.items()}
-    return MarketPanel(fields=fields, groups=groups)
+    return factors_panel.load_panel(snapshot_db_path, dates=dates)
 
 
 def _amounts_by_code(

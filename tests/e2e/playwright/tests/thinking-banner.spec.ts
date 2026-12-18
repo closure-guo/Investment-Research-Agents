@@ -77,17 +77,18 @@ test.describe('思考横幅 @live', () => {
     await expect(thinkingBtn).toBeVisible({ timeout: 60_000 })
     await expect(thinkingBtn).toBeHidden({ timeout: 90_000 })
 
-    // 完成态：横幅按钮显示"思考已完成"（展开态默认）
-    const completedBtn = page.getByRole('button', { name: '思考已完成' })
+    // 完成态：横幅按钮显示"思考已完成"；流结束后默认折叠（aria-expanded=false）
+    const completedBtn = page.getByRole('button', { name: '思考已完成' }).first()
     await expect(completedBtn).toBeVisible({ timeout: 10_000 })
+    await expect(completedBtn).toHaveAttribute('aria-expanded', 'false')
 
-    // 点击横幅折叠
+    // 点击展开 → aria-expanded=true
     await completedBtn.click()
-    // 折叠后再次点击展开
-    await page.getByRole('button', { name: /思考已完成|思考中/ }).first().click()
+    await expect(completedBtn).toHaveAttribute('aria-expanded', 'true')
 
-    // 展开后横幅仍显示"思考已完成"
-    await expect(page.getByRole('button', { name: '思考已完成' })).toBeVisible()
+    // 再次点击折叠 → aria-expanded=false
+    await completedBtn.click()
+    await expect(completedBtn).toHaveAttribute('aria-expanded', 'false')
   })
 
   test('5.4 快速模式：切换会话后历史会话思考横幅恢复', async ({ page }) => {

@@ -36,10 +36,13 @@ class TestPipelineExceptionTerminalObservability:
 
         with (
             patch("finance_agent.api.graph") as mock_graph,
-            patch("finance_agent.api.create_session", return_value="sess-test"),
         ):
             mock_graph.stream.side_effect = sentinel
-            events = list(_run_graph_streaming("600519", "贵州茅台", req, "a1", start_time=0.0))
+            events = list(
+                _run_graph_streaming(
+                    "600519", "贵州茅台", req, "a1", start_time=0.0, session_id="sess-test"
+                )
+            )
 
         error_events = [e for e in events if '"type": "error"' in e or '"type":"error"' in e]
         assert error_events, f"未发出 error 事件，实际事件类型: {[e[:60] for e in events]}"
@@ -59,11 +62,14 @@ class TestPipelineExceptionTerminalObservability:
 
         with (
             patch("finance_agent.api.graph") as mock_graph,
-            patch("finance_agent.api.create_session", return_value="sess-test"),
             patch("finance_agent.sessions.lifecycle.update_session_status") as spy_status,
         ):
             mock_graph.stream.side_effect = sentinel
-            list(_run_graph_streaming("600519", "贵州茅台", req, "a1", start_time=0.0))
+            list(
+                _run_graph_streaming(
+                    "600519", "贵州茅台", req, "a1", start_time=0.0, session_id="sess-test"
+                )
+            )
 
         spy_status.assert_called_once()
         args, kwargs = spy_status.call_args

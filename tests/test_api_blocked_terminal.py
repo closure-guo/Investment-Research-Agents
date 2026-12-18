@@ -89,6 +89,9 @@ def _run_stream(isolated_db, fake_graph: Any) -> list[str]:
     from finance_agent.api import AnalyzeRequest, _run_graph_streaming
 
     req = AnalyzeRequest(stock_code="600519", query="分析贵州茅台")
+    session_id = session_store.create_session(
+        stock_code="600519", stock_name="贵州茅台", status="running"
+    )
     with (
         patch("finance_agent.langfuse_tracing.get_langfuse", return_value=None),
         patch("finance_agent.langfuse_tracing.get_callback_handler", return_value=None),
@@ -101,6 +104,7 @@ def _run_stream(isolated_db, fake_graph: Any) -> list[str]:
                 req=req,
                 analysis_id="a1",
                 start_time=time.time(),
+                session_id=session_id,
             )
         )
 

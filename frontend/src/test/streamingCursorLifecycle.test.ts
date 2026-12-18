@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest'
-import type { SSEEvent, UIMessage } from '../types'
-import { applyChatStreamEvent } from '../timeline'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { StreamStore } from '../stores/streamStore'
+import type { UIMessage } from '../types'
 
 // 流式游标生命周期测试（fix-terminal-event-dedup-scope）
 //
@@ -9,130 +9,160 @@ import { applyChatStreamEvent } from '../timeline'
 //   D2 深度模式 SSE 循环补 chat_done 路由（与 quickChat 对齐）
 //   D3 流结束/连接异常时兜底清 streaming（游标不依赖单一终态事件）
 //
-// 本文件用 reducer + 清理函数模拟 App.tsx startAnalysis 的 SSE 循环语义，
-// 验证「无论终态事件是否抵达，流结束后游标必须消失」。
+// 直接驱动真实 StreamStore（fetch 返回受控 SSE 流），验证真实 reducer + pump
+// 的收口语义——不在测试里复刻 App 的循环实现。
 
-const baseMsg = (overrides: Partial<UIMessage> = {}): UIMessage => ({
-  id: 'assistant-1',
-  type: 'chat',
-  content: '',
-  streaming: true,
-  ...overrides,
-})
-
-const ev = (e: Record<string, unknown>): SSEEvent => e as unknown as SSEEvent
-
-/**
- * 模拟 App.tsx startAnalysis 的 SSE 事件循环 + 流结束兜底清理。
- *
- * 与实现保持同构的三条路径：
- *  - chat_done / error 走 handleChatStreamEvent -> applyChatStreamEvent（D2）
- *  - done / interrupted 终态分支直接置 streaming=false
- *  - 循环退出后的防御性清理（D3）
- */
-function runStreamLoop(
-  events: Array<Record<string, unknown>>,
-  options: { aborted?: boolean } = {},
-): UIMessage {
-  let msg = baseMsg()
-
-  for (const raw of events) {
-    const event = ev(raw)
-    switch (event.type) {
-      // 对话流事件：统一交给 applyChatStreamEvent（含 chat_done 收口）
-      case 'thinking_token':
-      case 'chat_token':
-      case 'chat_done':
-      case 'error':
-        msg = applyChatStreamEvent(msg, event)
-        break
-      // 终态事件分支：清除流式状态
-      case 'done':
-      case 'interrupted':
-        msg = { ...msg, streaming: false }
-        break
-      default:
-        break
-    }
-  }
-
-  // 流结束防御性清理（D3）：AbortError 路径提前 return，不清当前视图消息
-  if (!options.aborted) {
-    msg = { ...msg, streaming: false }
-  }
-  return msg
+function sseResponse(events: Array<Record<string, unknown>>): Response {
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const ev of events) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`))
+      }
+      controller.close()
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  })
 }
 
-describe('流式游标生命周期 - chat_done 路由（D2）', () => {
-  it('收到 chat_done 时游标消失且 thinking item 收口', () => {
-    const msg = runStreamLoop([
-      { type: 'thinking_token', token: '正在分析' },
-      { type: 'chat_token', token: '茅台' },
-      { type: 'chat_done' },
-    ])
+async function submitSse(events: Array<Record<string, unknown>>): Promise<StreamStore> {
+  const store = new StreamStore()
+  vi.stubGlobal('fetch', vi.fn(async () => sseResponse(events)))
+  await store.submit({ message: 'hi', api_key: 'k', user_id: 'u', session_id: 's1' })
+  return store
+}
 
+function chatMessage(store: StreamStore): UIMessage | undefined {
+  return store.getSnapshot('s1').messages.find((m) => m.type === 'chat')
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('流式游标生命周期 - chat_done 路由（D2）', () => {
+  it('收到 chat_done 时游标消失且 thinking item 收口', async () => {
+    const store = await submitSse([
+      { type: 'thinking_token', token: '正在分析', seq: 1 },
+      { type: 'chat_token', token: '茅台', seq: 2 },
+      { type: 'chat_done', seq: 3 },
+    ])
+    const msg = chatMessage(store)!
     expect(msg.streaming).toBe(false)
-    const thinking = msg.agentTimeline?.find(i => i.type === 'thinking')
+    expect(msg.chatResponse).toBe('茅台')
+    const thinking = msg.agentTimeline?.find((i) => i.type === 'thinking')
     expect(thinking).toBeDefined()
     if (thinking?.type === 'thinking') {
       expect(thinking.done).toBe(true)
     }
   })
 
-  it('chat_done 与随后的 done 终态事件重复置 streaming 幂等', () => {
-    const msg = runStreamLoop([
-      { type: 'chat_token', token: '回答' },
-      { type: 'chat_done' },
-      { type: 'done' },
+  it('chat_done 与随后的 done 终态事件重复置 streaming 幂等', async () => {
+    const store = await submitSse([
+      { type: 'chat_token', token: '回答', seq: 1 },
+      { type: 'chat_done', seq: 2 },
+      { type: 'done', seq: 3 },
     ])
-
+    const msg = chatMessage(store)!
     expect(msg.streaming).toBe(false)
     expect(msg.chatResponse).toBe('回答')
   })
 })
 
 describe('流式游标生命周期 - 流结束兜底清理（D3）', () => {
-  it('缺少 done 终态事件时流结束仍清除游标（后端终态被吞的场景）', () => {
+  it('缺少 done 终态事件时流结束仍清除游标（后端终态被吞的场景）', async () => {
     // 复现 bug：第二轮 done 被后端 CAS 吞掉，前端只读到内容事件后流关闭
-    const msg = runStreamLoop([
-      { type: 'thinking_token', token: '第二轮思考' },
-      { type: 'chat_token', token: '第二轮回答' },
+    const store = await submitSse([
+      { type: 'thinking_token', token: '第二轮思考', seq: 1 },
+      { type: 'chat_token', token: '第二轮回答', seq: 2 },
     ])
-
+    const msg = chatMessage(store)!
     expect(msg.streaming).toBe(false)
     expect(msg.chatResponse).toBe('第二轮回答')
+    expect(store.getSnapshot('s1').phase).toBe('idle')
   })
 
-  it('完全无事件的空流结束后不残留游标', () => {
-    const msg = runStreamLoop([])
-    expect(msg.streaming).toBe(false)
+  it('完全无事件的空流结束后不残留游标', async () => {
+    const store = await submitSse([])
+    const snap = store.getSnapshot('s1')
+    expect(snap.messages.some((m) => m.streaming)).toBe(false)
+    expect(snap.phase).toBe('idle')
   })
 
-  it('AbortError（切换会话）路径不清当前视图消息的游标', () => {
-    const msg = runStreamLoop(
-      [{ type: 'chat_token', token: '进行中' }],
-      { aborted: true },
+  it('AbortError（切换会话）路径：旧订阅被中断后清除 streaming 标记', async () => {
+    const store = new StreamStore()
+    const encoder = new TextEncoder()
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal
+        const stream = new ReadableStream<Uint8Array>({
+          start(c) {
+            streamController = c
+            const abort = () => {
+              try {
+                c.error(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+              } catch {
+                // 流已关闭时无需再 error
+              }
+            }
+            if (signal?.aborted) abort()
+            else signal?.addEventListener('abort', abort, { once: true })
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }),
     )
-    // 切走的会话由会话恢复逻辑接管，此处保持 streaming 不被就地清除
-    expect(msg.streaming).toBe(true)
+
+    const submitPromise = store.submit({
+      message: 'hi',
+      api_key: 'k',
+      user_id: 'u',
+      session_id: 's1',
+    })
+    await vi.waitFor(() => expect(streamController).not.toBeNull())
+    streamController!.enqueue(
+      encoder.encode('data: {"type":"chat_token","token":"进行中","seq":1}\n\n'),
+    )
+    await vi.waitFor(() => expect(chatMessage(store)?.chatResponse).toBe('进行中'))
+    expect(chatMessage(store)?.streaming).toBe(true)
+
+    // 切换会话：中断旧订阅（真实 fetch 会以 AbortError 终止 reader）
+    store.switchSession(null)
+    await submitPromise
+    expect(chatMessage(store)?.streaming).toBe(false)
   })
 })
 
 describe('流式游标生命周期 - 终态事件正常抵达', () => {
-  it.each(['done', 'interrupted'] as const)('%s 终态事件清除游标', terminalType => {
-    const msg = runStreamLoop([
-      { type: 'chat_token', token: '内容' },
-      { type: terminalType },
+  it.each(['done', 'interrupted'] as const)('%s 终态事件清除游标', async (terminalType) => {
+    const store = await submitSse([
+      { type: 'chat_token', token: '内容', seq: 1 },
+      { type: terminalType, seq: 2 },
     ])
-    expect(msg.streaming).toBe(false)
+    expect(chatMessage(store)?.streaming).toBe(false)
   })
 
-  it('error 终态事件清除游标并写入错误文案', () => {
-    const msg = runStreamLoop([
-      { type: 'thinking_token', token: '思考' },
-      { type: 'error', message: '后端异常' },
+  it('error 终态事件进入错误态并写入错误文案', async () => {
+    const store = await submitSse([
+      { type: 'thinking_token', token: '思考', seq: 1 },
+      { type: 'error', message: '后端异常', seq: 2 },
     ])
-    expect(msg.streaming).toBe(false)
-    expect(msg.chatResponse).toContain('后端异常')
+    const snap = store.getSnapshot('s1')
+    expect(snap.phase).toBe('error')
+    expect(
+      snap.messages.some(
+        (m) =>
+          (typeof m.content === 'string' && m.content.includes('后端异常')) ||
+          (m.type === 'chat' && (m.chatResponse ?? '').includes('后端异常')),
+      ),
+    ).toBe(true)
   })
 })

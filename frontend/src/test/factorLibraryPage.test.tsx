@@ -182,7 +182,7 @@ describe('因子库页（delta add-factor-library-page T2.2）', () => {
 
     const table = await screen.findByTestId('page-shell-table')
     for (const header of ['名称', '表达式', '状态', '来源', 'ICIR', '最近闸门结论', '衰减标记']) {
-      expect(within(table).getByText(header)).toBeTruthy()
+      within(table).getByText(header)
     }
 
     // LLM 因子：无注册名 → 回退「因子 {id}」；表达式截断展示（CSS truncate）
@@ -229,30 +229,30 @@ describe('因子库页（delta add-factor-library-page T2.2）', () => {
     mockFactorsApi()
     render(<FactorLibraryPage onBack={() => {}} />)
     await screen.findByTestId('page-shell-table')
-    expect(screen.getByTestId(`page-shell-row-${LLM_ID}`)).toBeTruthy()
-    expect(screen.getByTestId(`page-shell-row-${BUILTIN_ID}`)).toBeTruthy()
+    screen.getByTestId(`page-shell-row-${LLM_ID}`)
+    screen.getByTestId(`page-shell-row-${BUILTIN_ID}`)
 
     // 来源筛选 llm（spec 场景：仅显示 active/llm 因子，retired 因子被过滤）
     fireEvent.click(screen.getByTestId('factors-filter-source-llm'))
-    expect(screen.getByTestId(`page-shell-row-${LLM_ID}`)).toBeTruthy()
+    screen.getByTestId(`page-shell-row-${LLM_ID}`)
     expect(screen.queryByTestId(`page-shell-row-${BUILTIN_ID}`)).toBeNull()
     expect(screen.getByTestId('factors-filter-source-llm').getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByTestId('factors-count').textContent).toContain('1')
 
     // 叠加状态 retired → 无匹配（如实空态，不冒充库空）
     fireEvent.click(screen.getByTestId('factors-filter-status-retired'))
-    expect(screen.getByTestId('factors-filter-empty')).toBeTruthy()
+    screen.getByTestId('factors-filter-empty')
     expect(screen.queryByTestId('factors-empty')).toBeNull()
 
     // 状态 retired + 来源全部 → 只剩内置退役因子
     fireEvent.click(screen.getByTestId('factors-filter-source-all'))
-    expect(screen.getByTestId(`page-shell-row-${BUILTIN_ID}`)).toBeTruthy()
+    screen.getByTestId(`page-shell-row-${BUILTIN_ID}`)
     expect(screen.queryByTestId(`page-shell-row-${LLM_ID}`)).toBeNull()
 
     // 全部复位 → 两行都在
     fireEvent.click(screen.getByTestId('factors-filter-status-all'))
-    expect(screen.getByTestId(`page-shell-row-${LLM_ID}`)).toBeTruthy()
-    expect(screen.getByTestId(`page-shell-row-${BUILTIN_ID}`)).toBeTruthy()
+    screen.getByTestId(`page-shell-row-${LLM_ID}`)
+    screen.getByTestId(`page-shell-row-${BUILTIN_ID}`)
     expect(screen.getByTestId('factors-count').textContent).toContain('2')
   })
 
@@ -273,7 +273,7 @@ describe('因子库页（delta add-factor-library-page T2.2）', () => {
     expect(detail.getByTestId(`factor-detail-expression-${LLM_ID}`).textContent).toContain('ts_rank(close,20)')
 
     // IC 序列：折线图（jsdom stub 捕获 option，断言数据点与顺序）
-    expect(detail.getByTestId('factor-ic-chart')).toBeTruthy()
+    detail.getByTestId('factor-ic-chart')
     const chartOption = capturedChartOptions[
       capturedChartOptions.length - 1
     ] as {
@@ -362,12 +362,12 @@ describe('因子库页（delta add-factor-library-page T2.2）', () => {
     )
     render(<FactorLibraryPage onBack={() => {}} />)
 
-    expect(await screen.findByTestId('factors-error')).toBeTruthy()
+    await screen.findByTestId('factors-error')
     expect(screen.queryByTestId('factors-empty')).toBeNull()
 
     failing = false
     fireEvent.click(screen.getByTestId('factors-retry'))
-    expect(await screen.findByTestId(`page-shell-row-${LLM_ID}`)).toBeTruthy()
+    await screen.findByTestId(`page-shell-row-${LLM_ID}`)
     expect(screen.queryByTestId('factors-error')).toBeNull()
   })
 
@@ -376,8 +376,8 @@ describe('因子库页（delta add-factor-library-page T2.2）', () => {
     window.history.pushState({}, '', '/factors')
     render(<App />)
 
-    expect(await screen.findByTestId('factors-page')).toBeTruthy()
-    expect(await screen.findByTestId('page-shell-table')).toBeTruthy()
+    await screen.findByTestId('factors-page')
+    await screen.findByTestId('page-shell-table')
   })
 
   it('侧边栏折叠图标（aria-label=因子库）进入 /factors', async () => {
@@ -389,7 +389,7 @@ describe('因子库页（delta add-factor-library-page T2.2）', () => {
     expect(entry.getAttribute('aria-label')).toBe('因子库')
     fireEvent.click(entry)
 
-    expect(await screen.findByTestId('factors-page')).toBeTruthy()
+    await screen.findByTestId('factors-page')
     expect(window.location.pathname).toBe('/factors')
   })
 
@@ -403,7 +403,7 @@ describe('因子库页（delta add-factor-library-page T2.2）', () => {
     expect(action.textContent).toContain('因子库')
     fireEvent.click(action)
 
-    expect(await screen.findByTestId('factors-page')).toBeTruthy()
+    await screen.findByTestId('factors-page')
     expect(window.location.pathname).toBe('/factors')
   })
 })

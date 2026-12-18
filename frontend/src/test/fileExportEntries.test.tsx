@@ -56,14 +56,14 @@ describe('文件导出入口（update-file-export-entry Task 6）', () => {
     const titles = await screen.findAllByText('贵州茅台（600519）')
     expect(titles.length).toBeGreaterThanOrEqual(2)
     expect(screen.queryByTestId('open-files-banner')).toBeNull()
-    expect(screen.getByTestId('report-name-banner')).toBeTruthy()
-    expect(screen.getByTestId('conversation-files-banner')).toBeTruthy()
-    expect(screen.getByTestId('topbar-files-button')).toBeTruthy()
+    screen.getByTestId('report-name-banner')
+    screen.getByTestId('conversation-files-banner')
+    screen.getByTestId('topbar-files-button')
 
     // 点击「全部文件」横幅 → 抽屉打开且列出已生成文件
     fireEvent.click(screen.getByTestId('conversation-files-banner'))
-    expect(screen.getByTestId('export-drawer')).toBeTruthy()
-    expect(screen.getByTestId('download-file-md')).toBeTruthy()
+    screen.getByTestId('export-drawer')
+    screen.getByTestId('download-file-md')
   })
 
   it('无可导出文件（快速对话会话）不显示横幅与顶部按钮', async () => {

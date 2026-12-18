@@ -1,9 +1,11 @@
 // CachePane 缓存管理分区（add-agent-settings-center Task 8）
 // 聚合后端三个缓存端点：统计 / 清理 / 能力探测缓存清除；
 // 高危全清需输入「清空」二次确认（与后端 confirm=true 红线对齐）。
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '../../../components/ui/button'
+import { useResource } from '../../../hooks/useResource'
+import { apiGet } from '../../../lib/api'
 
 interface CacheTypeStats {
   category: string
@@ -52,32 +54,22 @@ function SummaryCard({ label, value }: { label: string; value: string }) {
 }
 
 export function CachePane() {
-  const [stats, setStats] = useState<CacheStats | null>(null)
-  // 加载状态机：loading 首次加载中 / ready 已就绪（含刷新失败保留旧数据）/ error 首次加载失败
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  // full 加载失败→error（重试走 reload）；清理后静默 refresh 失败保留旧 stats
+  const {
+    data: stats,
+    status: resourceStatus,
+    reload,
+    refresh,
+  } = useResource<CacheStats>(
+    () => apiGet<CacheStats>('/api/cache/stats'),
+    [],
+    { onError: () => toast.error('缓存统计加载失败') }
+  )
   const [code, setCode] = useState('')
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [confirmText, setConfirmText] = useState('')
 
-  // 拉取缓存统计：
-  // - mode='full'（初次挂载 / 失败后点重试）：进入 loading，失败置 error 渲染错误态
-  // - mode='refresh'（清理操作后刷新）：失败保留旧 stats 不清空、不回落加载态，仅 toast
-  const loadStats = useCallback(async (mode: 'full' | 'refresh' = 'full') => {
-    if (mode === 'full') setStatus('loading')
-    try {
-      const res = await fetch('/api/cache/stats')
-      if (!res.ok) throw new Error(String(res.status))
-      setStats((await res.json()) as CacheStats)
-      setStatus('ready')
-    } catch {
-      if (mode === 'full') setStatus('error')
-      toast.error('缓存统计加载失败')
-    }
-  }, [])
-
-  useEffect(() => { void loadStats() }, [loadStats])
-
-  // 清理请求 + 成功后刷新统计（刷新走 refresh 模式，失败不清空已展示数据）
+  // 清理请求 + 成功后刷新统计（静默刷新，失败不清空已展示数据，仅 toast）
   const postAndRefresh = useCallback(async (path: string, body: unknown) => {
     try {
       const res = await fetch(path, {
@@ -89,9 +81,9 @@ export function CachePane() {
     } catch {
       toast.error('缓存清理失败')
     } finally {
-      void loadStats('refresh')
+      refresh()
     }
-  }, [loadStats])
+  }, [refresh])
 
   // 按类别清空
   const clearType = (category: string) => {
@@ -119,11 +111,11 @@ export function CachePane() {
   }
 
   // 首次加载失败：错误文案 + 重试（点击重新 full 加载）
-  if (status === 'error') {
+  if (resourceStatus === 'error') {
     return (
       <div data-testid="cache-pane-error" className="py-6 text-sm space-y-3" style={{ color: 'var(--text-tertiary)' }}>
         <p>缓存统计加载失败</p>
-        <Button data-testid="cache-stats-retry" size="sm" variant="outline" onClick={() => void loadStats('full')}>
+        <Button data-testid="cache-stats-retry" size="sm" variant="outline" onClick={() => reload()}>
           重试
         </Button>
       </div>

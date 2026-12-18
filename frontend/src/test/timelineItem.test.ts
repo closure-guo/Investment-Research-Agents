@@ -1,71 +1,76 @@
 import { describe, it, expect } from 'vitest'
-import type { TimelineItem, UIMessage } from '../types'
+import {
+  deserializeNodeTimelines,
+  deserializeTimeline,
+  timelineToolCallToEntry,
+} from '../timeline'
 
-// TimelineItem 联合类型结构校验（types.ts 新增 agentTimeline 的前置契约）
-describe('TimelineItem 联合类型', () => {
-  it('thinking 片段：content 必填，title 可选', () => {
-    const item: TimelineItem = { type: 'thinking', content: '## 分析\n内容' }
-    expect(item.type).toBe('thinking')
-    if (item.type === 'thinking') {
-      expect(item.content).toContain('分析')
-      expect(item.title).toBeUndefined()
-    }
-    const titled: TimelineItem = { type: 'thinking', content: '内容', title: '标题' }
-    if (titled.type === 'thinking') {
-      expect(titled.title).toBe('标题')
-    }
+// TimelineItem 结构契约：经生产消费方（反序列化 / 转换）验证字段形态，避免只对
+// 测试内自建字面量做自证式断言。
+describe('TimelineItem 结构契约', () => {
+  it('thinking/search/tool_call 合法项原样保留', () => {
+    const timeline = [
+      { type: 'thinking', content: '## 分析\n内容', title: '标题', done: true },
+      {
+        type: 'search',
+        query: '茅台',
+        status: 'done',
+        results: [{ title: 't', url: 'https://a.com', content: 'c' }],
+      },
+      {
+        type: 'tool_call',
+        name: 'search_stock',
+        args: '茅台',
+        result: '已识别：贵州茅台 (600519)',
+        done: true,
+      },
+    ]
+    expect(deserializeTimeline(timeline)).toEqual(timeline)
   })
 
-  it('search 片段：query/status 必填，results 可选，status 为三态', () => {
-    const searching: TimelineItem = { type: 'search', query: '茅台', status: 'searching' }
-    if (searching.type === 'search') {
-      expect(searching.status).toBe('searching')
-      expect(searching.results).toBeUndefined()
-    }
-    const done: TimelineItem = {
-      type: 'search',
-      query: '茅台',
-      status: 'done',
-      results: [{ title: 't', url: 'https://a.com', content: 'c' }],
-    }
-    if (done.type === 'search') {
-      expect(done.results).toHaveLength(1)
-    }
-    const error: TimelineItem = { type: 'search', query: 'q', status: 'error' }
-    expect(error.type).toBe('search')
+  it('非法项被过滤；非数组输入安全回退空数组', () => {
+    const dirty = [
+      null,
+      { type: 'thinking', content: '合法' },
+      { type: 'unknown', content: '非法' },
+      { type: 'search', query: 'q', status: 'searching' },
+    ]
+    expect(deserializeTimeline(dirty)).toEqual([
+      { type: 'thinking', content: '合法' },
+      { type: 'search', query: 'q', status: 'searching' },
+    ])
+    expect(deserializeTimeline(undefined)).toEqual([])
+    expect(deserializeTimeline('not-array')).toEqual([])
   })
 
-  it('tool_call 片段：name/args/done 必填，result 可选', () => {
-    const pending: TimelineItem = { type: 'tool_call', name: 'search_stock', args: '茅台', done: false }
-    if (pending.type === 'tool_call') {
-      expect(pending.done).toBe(false)
-      expect(pending.result).toBeUndefined()
+  it('nodeTimelines 按节点键还原；非法节点值回退 []，整体非法回退 {}', () => {
+    const raw = {
+      trader: [{ type: 'thinking', content: '思考', done: true }],
+      bad: 'x',
     }
-    const finished: TimelineItem = {
+    expect(deserializeNodeTimelines(raw)).toEqual({
+      trader: [{ type: 'thinking', content: '思考', done: true }],
+      bad: [],
+    })
+    expect(deserializeNodeTimelines(null)).toEqual({})
+    expect(deserializeNodeTimelines([])).toEqual({})
+  })
+
+  it('tool_call 项经 timelineToolCallToEntry 完整映射', () => {
+    const entry = timelineToolCallToEntry({
       type: 'tool_call',
       name: 'search_stock',
       args: '茅台',
       result: '已识别：贵州茅台 (600519)',
       done: true,
-    }
-    if (finished.type === 'tool_call') {
-      expect(finished.done).toBe(true)
-      expect(finished.result).toContain('600519')
-    }
-  })
-
-  it('UIMessage 包含 agentTimeline: TimelineItem[]', () => {
-    const msg: UIMessage = {
-      id: 'm1',
-      type: 'chat',
-      content: '',
-      agentTimeline: [
-        { type: 'thinking', content: '思考1' },
-        { type: 'search', query: 'q', status: 'searching' },
-        { type: 'thinking', content: '思考2' },
-      ],
-    }
-    expect(msg.agentTimeline).toHaveLength(3)
-    expect(msg.agentTimeline?.map(i => i.type)).toEqual(['thinking', 'search', 'thinking'])
+    })
+    expect(entry).toEqual({
+      name: 'search_stock',
+      label: '识别股票',
+      icon: '🔍',
+      argText: '茅台',
+      resultText: '已识别：贵州茅台 (600519)',
+      done: true,
+    })
   })
 })

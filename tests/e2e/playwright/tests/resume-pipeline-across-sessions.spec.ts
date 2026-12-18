@@ -126,14 +126,13 @@ test.describe('切换会话恢复管线（resume-pipeline-across-sessions）', (
     await expect(timeline).not.toBeVisible()
 
     // design.md §8：ReAct 路径「断开后续跑到底」属后续 change，切走后管线停在断开点，
-    // 快照为恢复的唯一事实源。快照 progress 不低于切走前采样（后台线程在取消前可能又落了一拍）。
-    let progressAfter = progressBefore
+    // 快照为恢复的唯一事实源。轮询等待快照落库并推进到不低于切走前采样（后台线程在取消前可能又落了一拍）。
+    let progressAfter = -1
     for (let i = 0; i < 8 && progressAfter < progressBefore; i++) {
       await page.waitForTimeout(1_000)
       progressAfter = await readSnapshotProgress(page, target!.session_id)
     }
     expect(progressAfter).toBeGreaterThanOrEqual(progressBefore)
-    expect(progressAfter).toBeGreaterThanOrEqual(0)
 
     // 切回运行中会话：selectSession 读 status=running + 快照 -> 恢复 analyzing + 时间轴
     // 切回定位：用 session_id 查 API 取实时 display_name（管线后台可能已触发 on_resolved 改名），
@@ -192,6 +191,6 @@ test.describe('切换会话恢复管线（resume-pipeline-across-sessions）', (
     await expect(page.getByText('深度分析报告').first()).toBeVisible({ timeout: 15_000 })
 
     // 静态完成态：迁移后 completed 会话恢复渲染「分析完成」卡（非 pipeline-timeline 时间轴）
-    await expect(page.getByText(/分析完成 · \d+ 个阶段/).first()).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByText(/分析完成 · [1-9]\d* 个阶段/).first()).toBeVisible({ timeout: 15_000 })
   })
 })

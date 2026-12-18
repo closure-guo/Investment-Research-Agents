@@ -462,7 +462,8 @@ describe('selectSession 结构化时序恢复（persist-full-session-timeline）
     // 中间为工具调用横幅（折叠态显示"工具调用· 1 次"），展开后可见工具名 label
     expect(banners[1].textContent).toContain('工具调用')
     fireEvent.click(banners[1])
-    expect((await screen.findByText('[get_stock_data]')).closest('[data-testid="stream-output"]')).toBeTruthy()
+    const toolLabel = await screen.findByText('[get_stock_data]')
+    expect(toolLabel.closest('[data-testid="stream-output"]')).not.toBeNull()
   })
 
   it('旧数据无 agentTimeline 时回退近似恢复（不报错）', async () => {

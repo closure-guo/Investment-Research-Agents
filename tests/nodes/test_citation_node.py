@@ -1205,21 +1205,18 @@ class TestRetryNoProgress:
             "solvency_metrics": {"资产负债率": {"2021": 36.0, "2022": 37.0, "2023": 38.0}},
         }
         out = verify_citations(state)
-        import hashlib
-
-        expected = hashlib.md5(report.markdown.encode("utf-8"), usedforsecurity=False).hexdigest()
-        assert out["citation_retry_prev_hash"] == {"fundamental": expected}
+        # 字面量 = md5("资产负债率 99%")；独立于实现公式（换哈希算法不会同步改期望）
+        assert out["citation_retry_prev_hash"] == {
+            "fundamental": "560c35001b94456eb07f15da55968c43"
+        }
         assert out["citation_retry_no_progress"] is False
 
     def test_unchanged_rerun_sets_no_progress(self):
-        import hashlib
-
         report = _report("fundamental", self._claims(), "资产负债率 99%")
-        h = hashlib.md5(report.markdown.encode("utf-8"), usedforsecurity=False).hexdigest()
         state = {
             "analyst_reports": {"fundamental": report, "macro": _report("macro", [], "CPI 温和")},
             "solvency_metrics": {"资产负债率": {"2021": 36.0, "2022": 37.0, "2023": 38.0}},
-            "citation_retry_prev_hash": {"fundamental": h},
+            "citation_retry_prev_hash": {"fundamental": "560c35001b94456eb07f15da55968c43"},
         }
         out = verify_citations(state)
         assert out["citation_retry_no_progress"] is True

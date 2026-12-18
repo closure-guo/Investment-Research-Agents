@@ -182,13 +182,21 @@ def test_diagnostics_job_registered() -> None:
     assert JOB_IDS.index("factor_diagnostics_daily") < JOB_IDS.index("cohort_batch")
 
 
-def test_diagnostics_scheduler_wiring() -> None:
-    """scheduler 接线：wrapper 存在、cron 可解析、start_scheduler 注册块就位。"""
-    import inspect
+def test_diagnostics_scheduler_wiring(monkeypatch) -> None:
+    """scheduler 接线：wrapper 存在、cron 可解析、start_scheduler 实际注册该 job。"""
+    import os
+    from unittest.mock import MagicMock, patch
 
     from finance_agent.outcome import scheduler as sched
 
-    assert callable(sched._factor_diagnostics_job)
+    assert callable(sched._JOB_WRAPPERS["factor_diagnostics_daily"])
     assert sched._cron_for("factor_diagnostics_daily")
-    src = inspect.getsource(sched.start_scheduler)
-    assert 'id="factor_diagnostics_daily"' in src
+    monkeypatch.setattr(sched, "_scheduler", None)
+    mock_sched = MagicMock()
+    with (
+        patch.dict(os.environ, {"TESTING": "", "DECISION_SETTLE_ENABLED": "1"}),
+        patch("finance_agent.outcome.scheduler.BackgroundScheduler", return_value=mock_sched),
+    ):
+        sched.start_scheduler()
+    ids = [c.kwargs.get("id") for c in mock_sched.add_job.call_args_list]
+    assert "factor_diagnostics_daily" in ids

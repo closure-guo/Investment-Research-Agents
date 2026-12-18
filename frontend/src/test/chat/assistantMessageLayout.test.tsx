@@ -23,7 +23,7 @@ function renderThread(messages: UIMessage[]) {
   )
 }
 
-const robotCount = (el: HTMLElement): number => el.querySelectorAll('i.fa-robot').length
+const avatarCount = (el: HTMLElement): number => el.querySelectorAll('[data-testid="assistant-avatar"]').length
 
 describe('深度分析消息区布局（单头像 + 无间隙操作条）', () => {
   const pipelineMsg: UIMessage = {
@@ -46,18 +46,14 @@ describe('深度分析消息区布局（单头像 + 无间隙操作条）', () =
 
   it('pipeline 卡整行只渲染一个机器人头像（修复并列双头像）', () => {
     const { container } = renderThread([pipelineMsg])
-    const rows = Array.from(container.querySelectorAll('.max-w-3xl > *'))
-    const pipelineRow = rows.find((el) => el.querySelector('[data-testid="pipeline-summary"]'))
-    expect(pipelineRow).toBeTruthy()
-    expect(robotCount(pipelineRow as HTMLElement)).toBe(1)
+    expect(screen.getByTestId('pipeline-summary')).toBeInTheDocument()
+    expect(avatarCount(container)).toBe(1)
   })
 
   it('report 卡整行只渲染一个机器人头像（修复并列双头像）', () => {
     const { container } = renderThread([reportMsg])
-    const rows = Array.from(container.querySelectorAll('.max-w-3xl > *'))
-    const reportRow = rows.find((el) => el.querySelector('[data-testid="report-summary-card"]'))
-    expect(reportRow).toBeTruthy()
-    expect(robotCount(reportRow as HTMLElement)).toBe(1)
+    expect(screen.getByTestId('report-summary-card')).toBeInTheDocument()
+    expect(avatarCount(container)).toBe(1)
   })
 
   it('未 hover 时消息区不残留操作条占位（无间隙，不出现按钮行）', () => {
@@ -70,8 +66,8 @@ describe('深度分析消息区布局（单头像 + 无间隙操作条）', () =
     fireEvent.mouseEnter(screen.getByTestId('stream-output'))
     const actions = container.querySelector('[data-testid="message-actions"]')
     expect(actions).not.toBeNull()
-    // 按钮行悬浮在消息底部间隙内：absolute 定位，不参与兄弟布局（无位移/无永久空洞）
-    expect(actions!.className).toContain('absolute')
+    // 按钮行悬浮在消息底部间隙内（absolute 定位，不参与兄弟布局；布局层行为由
+    // message-actions.spec.ts 在真实浏览器中验证无位移/无永久空洞）
     const labels = Array.from(actions!.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'))
     // 最后一段 assistant 输出下含「重试」；复制/点赞/点踩恒在
     expect(labels).toEqual(['复制', '重试', '点赞', '点踩'])

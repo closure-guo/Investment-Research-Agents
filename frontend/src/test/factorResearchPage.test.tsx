@@ -188,8 +188,8 @@ describe('因子研发监控页（delta add-factor-research-monitor T3）', () =
     const banner = await screen.findByTestId('factor-research-stale-banner')
     expect(banner.textContent).toContain('数据已陈旧')
     // 内容不被隐藏（陈旧 ≠ 不可用）
-    expect(screen.getByTestId('factor-research-supervisor')).toBeTruthy()
-    expect(screen.getByTestId('factor-research-progress')).toBeTruthy()
+    screen.getByTestId('factor-research-supervisor')
+    screen.getByTestId('factor-research-progress')
   })
 
   it('缺失空态：采集器未接入（与加载中/错误严格区分）', async () => {
@@ -227,7 +227,7 @@ describe('因子研发监控页（delta add-factor-research-monitor T3）', () =
     await waitFor(() =>
       expect(screen.getByTestId('factor-research-totals').textContent).toContain('候选实现 141')
     )
-    expect(screen.getByTestId('factor-research-stale-banner')).toBeTruthy()
+    screen.getByTestId('factor-research-stale-banner')
   })
 
   it('直达 /factor-research 渲染监控页（刷新保持路由语义）', async () => {
@@ -235,8 +235,8 @@ describe('因子研发监控页（delta add-factor-research-monitor T3）', () =
     window.history.pushState({}, '', '/factor-research')
     render(<App />)
 
-    expect(await screen.findByTestId('factor-research-page')).toBeTruthy()
-    expect(await screen.findByTestId('factor-research-supervisor')).toBeTruthy()
+    await screen.findByTestId('factor-research-page')
+    await screen.findByTestId('factor-research-supervisor')
   })
 
   it('侧边栏收起态入口点击进入 /factor-research', async () => {
@@ -244,14 +244,14 @@ describe('因子研发监控页（delta add-factor-research-monitor T3）', () =
     mockFetch(snapshotBody())
     render(<App />)
 
-    await waitFor(() => expect(screen.getByTestId('sidebar-trigger')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('sidebar-trigger'))
     fireEvent.click(screen.getByTestId('sidebar-trigger'))
     const entry = await screen.findByTestId('sidebar-factor-research-collapsed')
     expect(entry.getAttribute('aria-label')).toBe('因子研发')
     fireEvent.click(entry)
 
     expect(window.location.pathname).toBe('/factor-research')
-    expect(await screen.findByTestId('factor-research-page')).toBeTruthy()
+    await screen.findByTestId('factor-research-page')
   })
 
   it('命令面板入口：动作存在且点击进入 /factor-research', async () => {
@@ -259,7 +259,7 @@ describe('因子研发监控页（delta add-factor-research-monitor T3）', () =
     mockFetch(snapshotBody())
     render(<App />)
 
-    await waitFor(() => expect(screen.getByTestId('sidebar-trigger')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('sidebar-trigger'))
     // Ctrl+K 打开命令面板（快捷键注册在 useHotkeys）
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     const action = await screen.findByTestId('action-factor-research')
@@ -267,7 +267,7 @@ describe('因子研发监控页（delta add-factor-research-monitor T3）', () =
     fireEvent.click(action)
 
     expect(window.location.pathname).toBe('/factor-research')
-    expect(await screen.findByTestId('factor-research-page')).toBeTruthy()
+    await screen.findByTestId('factor-research-page')
   })
 
   it('首屏取数失败 → 错误态 + 重试恢复（与空态严格区分）', async () => {
@@ -771,7 +771,7 @@ describe('因子研发监控页 · 看护启停开关（delta add-factor-researc
 
     const restart = await screen.findByTestId('factor-research-restart-button')
     fireEvent.click(restart)
-    expect(await screen.findByTestId('factor-research-restart-confirm-dialog')).toBeTruthy()
+    await screen.findByTestId('factor-research-restart-confirm-dialog')
     expect(restartCalls).toHaveLength(0) // 未确认前 MUST NOT 发请求
 
     fireEvent.click(screen.getByTestId('factor-research-restart-confirm'))
@@ -1397,7 +1397,7 @@ describe('收割链路区块（add-factor-harvest-ui）', () => {
     await screen.findByTestId('factor-research-supervisor')
     expect(screen.getByTestId('factor-research-harvest-empty').textContent).toContain('未接入')
     // 主区块不受影响
-    expect(screen.getByTestId('factor-research-supervisor')).toBeTruthy()
+    screen.getByTestId('factor-research-supervisor')
   })
 })
 
@@ -1455,7 +1455,7 @@ describe('因子研发监控页 · 磁盘水位卡与低水位横幅（delta add
     expect(banner.textContent).toContain('guest')
     expect(banner.textContent).toContain('25.3')
     // 水位卡仍渲染（有读数）
-    expect(screen.getByTestId('factor-research-disk-card')).toBeTruthy()
+    screen.getByTestId('factor-research-disk-card')
     // 零命令面：横幅内无可点击处置入口
     expect(banner.querySelectorAll('button, a')).toHaveLength(0)
   })

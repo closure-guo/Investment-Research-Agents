@@ -140,8 +140,18 @@ test.describe('切换会话后时序完整恢复（persist-full-session-timeline
     const completedLayerTree = [
       { id: 'prep', label: 'PREP', status: 'completed', children: [] },
       { id: 'layer1', label: 'Layer I', status: 'completed', children: [] },
-      { id: 'layer2', label: 'Layer II', status: 'completed', children: [] },
-      { id: 'trader', label: 'Trader', status: 'completed', children: [] },
+      {
+        id: 'layer2',
+        label: 'Layer II',
+        status: 'completed',
+        children: [{ nodeId: 'research_manager', label: '研究结论', status: 'completed' }],
+      },
+      {
+        id: 'trader',
+        label: 'Trader',
+        status: 'completed',
+        children: [{ nodeId: 'trader', label: '交易决策', status: 'completed' }],
+      },
       { id: 'risk', label: 'Risk', status: 'completed', children: [] },
       { id: 'fund', label: 'Fund', status: 'completed', children: [] },
     ]
@@ -189,7 +199,24 @@ test.describe('切换会话后时序完整恢复（persist-full-session-timeline
     // 报告可见（completed 分支按报告消息重建；stockName 为空故断言固定文案「深度分析报告」）
     await expect(page.getByText('深度分析报告').first()).toBeVisible({ timeout: 15_000 })
 
+    // 完成态摘要条（折叠态）→ 展开后分层时间轴可见（completed 会话按 pipeline_snapshot 重建，list 视图）
+    await expect(page.getByTestId('pipeline-summary')).toContainText('2 个阶段')
+    await page.getByTestId('pipeline-summary').click()
+    await expect(page.getByTestId('pipeline-timeline')).toBeVisible({ timeout: 10_000 })
 
+    // 节点分组标题 + 各分组下对应时序内容（思考/搜索/工具）真实渲染
+    // Trader 同时是时间轴层标签（先出现）与节点分组标题（后出现），取 last 锁定分组标题
+    const traderGroup = page.getByText('Trader', { exact: true }).last().locator('..')
+    await expect(traderGroup).toBeVisible({ timeout: 10_000 })
+    await expect(traderGroup.getByRole('button', { name: '交易权衡' })).toBeVisible()
+    await expect(traderGroup.getByRole('button', { name: /工具调用/ })).toBeVisible()
+
+    const researchManagerGroup = page.getByText('研究经理', { exact: true }).last().locator('..')
+    await expect(researchManagerGroup).toBeVisible({ timeout: 10_000 })
+    await expect(researchManagerGroup.getByRole('button', { name: '辩论汇总' })).toBeVisible()
+    const searchBanner = researchManagerGroup.getByRole('button', { name: /搜索了\s*1\s*个网页/ })
+    await expect(searchBanner).toBeVisible()
+    await expect(searchBanner).toContainText('贵州茅台 最新估值')
   })
 
   test('3. 向后兼容：仅 thinking + tool_calls（无 agentTimeline）的旧会话正常恢复', async ({ page }) => {

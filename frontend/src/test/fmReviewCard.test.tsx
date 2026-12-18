@@ -38,7 +38,7 @@ describe('FM 审批分布卡（fix-analysis-pipeline-gaps 11.x）', () => {
   it('正常读数：决策计数与两项占比逐字呈现', async () => {
     mockFetch(body())
     render(<FmReviewCard />)
-    await waitFor(() => expect(screen.getByTestId('fm-review-count-approve')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('fm-review-count-approve'))
     expect(screen.getByTestId('fm-review-sample').textContent).toContain('40')
     expect(screen.getByTestId('fm-review-count-approve').textContent).toContain('30')
     expect(screen.getByTestId('fm-review-count-reject').textContent).toContain('7')
@@ -57,7 +57,7 @@ describe('FM 审批分布卡（fix-analysis-pipeline-gaps 11.x）', () => {
       })
     )
     render(<FmReviewCard />)
-    await waitFor(() => expect(screen.getByTestId('fm-review-over-incomplete')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('fm-review-over-incomplete'))
     expect(screen.getByTestId('fm-review-over-incomplete').textContent).toContain('样本不足')
     expect(screen.getByTestId('fm-review-over-incomplete').textContent).not.toContain('%')
   })
@@ -65,7 +65,7 @@ describe('FM 审批分布卡（fix-analysis-pipeline-gaps 11.x）', () => {
   it('取数失败与样本为空各自如实呈现', async () => {
     mockFetch({}, 500)
     const { unmount } = render(<FmReviewCard />)
-    await waitFor(() => expect(screen.getByTestId('fm-review-error')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('fm-review-error'))
     unmount()
 
     mockFetch(
@@ -77,6 +77,6 @@ describe('FM 审批分布卡（fix-analysis-pipeline-gaps 11.x）', () => {
       })
     )
     render(<FmReviewCard />)
-    await waitFor(() => expect(screen.getByTestId('fm-review-empty')).toBeTruthy())
+    await waitFor(() => screen.getByTestId('fm-review-empty'))
   })
 })

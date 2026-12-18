@@ -130,8 +130,8 @@ describe('图表金额单位一致（元 → 亿元，spec Scenario 现金流图
 
   it('KPI 卡营收/净利润以亿元呈现（1263.1亿 / 388.3亿）', () => {
     render(<KpiCards data={baseData} />)
-    expect(screen.getByText('1263.1亿')).toBeTruthy()
-    expect(screen.getByText('388.3亿')).toBeTruthy()
+    screen.getByText('1263.1亿')
+    screen.getByText('388.3亿')
     expect(screen.queryByText(/126311000000\.0亿/)).toBeNull()
   })
 })

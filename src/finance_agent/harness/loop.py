@@ -53,6 +53,7 @@ from finance_agent.harness.types import (
     ToolResult,
 )
 from finance_agent.langfuse_tracing import open_span, update_current_span
+from finance_agent.usage_accounting import UsageMeter
 
 logger = logging.getLogger("finance_agent.harness.loop")
 
@@ -252,12 +253,8 @@ class Agent:
         self.session_id: str = str(uuid.uuid4())[:8]
         self._running = False
         # provider usage 累计（add-composer-stat-pills）：quick/chat 通道不经过管线
-        # 节点，用量在 Agent 层累计，由调用方在收尾时落库（session_store）。
-        self.usage_calls: int = 0
-        self.usage_prompt_tokens: int = 0
-        self.usage_completion_tokens: int = 0
-        self.usage_total_tokens: int = 0
-        self.usage_max_prompt_tokens: int = 0
+        # 节点，用量在 Agent 层经公共 UsageMeter 累计，由调用方在收尾时落库。
+        self._usage = UsageMeter()
 
     # ── 权限处理 ──
 
@@ -285,29 +282,29 @@ class Agent:
 
     # ── 核心运行入口 ──
 
+    @property
+    def usage_calls(self) -> int:
+        return self._usage.calls
+
+    @property
+    def usage_prompt_tokens(self) -> int:
+        return self._usage.prompt_tokens
+
+    @property
+    def usage_completion_tokens(self) -> int:
+        return self._usage.completion_tokens
+
+    @property
+    def usage_total_tokens(self) -> int:
+        return self._usage.total_tokens
+
+    @property
+    def usage_max_prompt_tokens(self) -> int:
+        return self._usage.max_prompt_tokens
+
     def _record_usage(self, usage: dict[str, int] | None) -> None:
-        """累计一次 LLM 调用的 provider usage（缺失/畸形按 0，不估算填充）。
-
-        quick 模式的用量落库真值来源：调用方（AG-UI / SSE 收尾）读取
-        ``usage_*`` 属性后写入 session_store。
-        """
-        if not isinstance(usage, dict) or not usage:
-            return
-
-        def _to_int(key: str) -> int:
-            try:
-                return int(usage.get(key) or 0)
-            except (TypeError, ValueError, OverflowError):
-                return 0
-
-        prompt = _to_int("prompt_tokens")
-        completion = _to_int("completion_tokens")
-        total = _to_int("total_tokens") or (prompt + completion)
-        self.usage_calls += 1
-        self.usage_prompt_tokens += prompt
-        self.usage_completion_tokens += completion
-        self.usage_total_tokens += total
-        self.usage_max_prompt_tokens = max(self.usage_max_prompt_tokens, prompt)
+        """累计一次 LLM 调用的 provider usage（缺失/空跳过，不制造 0 已记账假象）。"""
+        self._usage.record(usage, count_missing=False)
 
     async def run(
         self, user_input: str, force_tool: bool = False

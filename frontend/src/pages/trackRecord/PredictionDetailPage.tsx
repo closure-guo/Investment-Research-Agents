@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import ReactECharts from 'echarts-for-react'
 import type { PredictionDetail } from '../../types'
 import { Button } from '../../components/ui/button'
 import { cssVar } from '../../Charts'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import { PREDICTION_STATUS_LABEL } from './predictionStatus'
 import {
   DIRECTION_LABEL,
@@ -38,22 +39,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 export function PredictionDetailPage({ predictionId, onBack }: { predictionId: string; onBack: () => void }) {
-  const [detail, setDetail] = useState<PredictionDetail | null>(null)
-  const [error, setError] = useState(false)
-
-  const load = useCallback(async () => {
-    setError(false)
-    try {
-      const resp = await fetch(`/api/v1/track-record/predictions/${predictionId}`)
-      if (!resp.ok) throw new Error(String(resp.status))
-      setDetail((await resp.json()) as PredictionDetail)
-    } catch {
-      setError(true)
-      toast.error('观点详情加载失败')
-    }
-  }, [predictionId])
-
-  useEffect(() => { void load() }, [load])
+  const { data: detail, status } = useResource<PredictionDetail>(
+    () => apiGet<PredictionDetail>(`/api/v1/track-record/predictions/${predictionId}`),
+    [predictionId],
+    { onError: () => toast.error('观点详情加载失败') }
+  )
+  const error = status === 'error'
 
   const p = detail?.prediction
   const marks = detail?.marks ?? []

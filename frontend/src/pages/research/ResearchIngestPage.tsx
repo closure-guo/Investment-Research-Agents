@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Button } from '../../components/ui/button'
 import { Input } from '../../components/ui/input'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 
 /**
  * 研报投喂页（add-research-report-ingest T4）。
@@ -31,8 +33,22 @@ const ACCEPT = '.pdf,.txt,.md'
 
 export function ResearchIngestPage({ onBack }: { onBack: () => void }) {
   // null = 加载中；error = 接口失败（与空态严格区分）
-  const [docs, setDocs] = useState<IngestDocItem[] | null>(null)
-  const [listError, setListError] = useState(false)
+  const {
+    data: docs,
+    status: resourceStatus,
+    reload: reloadDocs,
+  } = useResource<IngestDocItem[]>(
+    () =>
+      apiGet<IngestDocItem[]>(
+        '/api/research/reports/documents?limit=20',
+        (raw) => {
+          const body = raw as { documents?: IngestDocItem[] }
+          return body.documents ?? []
+        }
+      ),
+    []
+  )
+  const listError = resourceStatus === 'error'
   const [file, setFile] = useState<File | null>(null)
   const [org, setOrg] = useState('')
   const [publishDate, setPublishDate] = useState('')
@@ -40,22 +56,6 @@ export function ResearchIngestPage({ onBack }: { onBack: () => void }) {
   const [submitting, setSubmitting] = useState(false)
   const [receipt, setReceipt] = useState<IngestReceipt | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-
-  const loadDocs = useCallback(async () => {
-    setListError(false)
-    try {
-      const resp = await fetch('/api/research/reports/documents?limit=20')
-      if (!resp.ok) throw new Error(String(resp.status))
-      const body = (await resp.json()) as { documents: IngestDocItem[] }
-      setDocs(body.documents ?? [])
-    } catch {
-      setListError(true)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadDocs()
-  }, [loadDocs])
 
   const submit = useCallback(async () => {
     if (!file || submitting) return
@@ -102,13 +102,13 @@ export function ResearchIngestPage({ onBack }: { onBack: () => void }) {
       setPublishDate('')
       setTitle('')
       if (fileInputRef.current) fileInputRef.current.value = ''
-      await loadDocs()
+      reloadDocs()
     } catch {
       setReceipt({ kind: 'error', message: '入库失败（网络错误）' })
     } finally {
       setSubmitting(false)
     }
-  }, [file, org, publishDate, title, submitting, loadDocs])
+  }, [file, org, publishDate, title, submitting, reloadDocs])
 
   return (
     <div data-testid="research-page" className="flex h-screen flex-col">

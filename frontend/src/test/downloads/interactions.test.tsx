@@ -116,7 +116,7 @@ describe('下载中心交互（add-download-center Task 3）', () => {
   it('取消删除不发出请求', async () => {
     const fetchMock = await renderList()
     fireEvent.click(screen.getAllByTestId('row-delete')[0])
-    expect(screen.getByTestId('delete-confirm')).toBeTruthy()
+    screen.getByTestId('delete-confirm')
     fireEvent.click(screen.getByTestId('delete-cancel'))
     await waitFor(() => expect(screen.queryByTestId('delete-confirm')).toBeNull())
     expect(deleteCalls(fetchMock)).toHaveLength(0)

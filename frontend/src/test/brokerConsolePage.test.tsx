@@ -280,7 +280,7 @@ describe('执行台账页（delta add-broker-console T2.2）', () => {
 
     fireEvent.click(screen.getByTestId('page-shell-tab-orders'))
     expect(screen.getByTestId('page-shell-tab-content').getAttribute('data-tab')).toBe('orders')
-    expect(screen.getByTestId('broker-order-row-sig-gate:600519.SH:sell')).toBeTruthy()
+    screen.getByTestId('broker-order-row-sig-gate:600519.SH:sell')
 
     fireEvent.click(screen.getByTestId('page-shell-tab-gate-log'))
     expect(screen.getByTestId('page-shell-tab-content').getAttribute('data-tab')).toBe('gate-log')
@@ -335,8 +335,8 @@ describe('执行台账页（delta add-broker-console T2.2）', () => {
     window.history.pushState({}, '', '/broker')
     render(<App />)
 
-    expect(await screen.findByTestId('broker-page')).toBeTruthy()
-    expect(await screen.findByTestId('page-shell-a')).toBeTruthy()
+    await screen.findByTestId('broker-page')
+    await screen.findByTestId('page-shell-a')
   })
 
   it('侧边栏折叠图标（aria-label=执行台账）进入 /broker', async () => {
@@ -348,7 +348,7 @@ describe('执行台账页（delta add-broker-console T2.2）', () => {
     expect(entry.getAttribute('aria-label')).toBe('执行台账')
     fireEvent.click(entry)
 
-    expect(await screen.findByTestId('broker-page')).toBeTruthy()
+    await screen.findByTestId('broker-page')
     expect(window.location.pathname).toBe('/broker')
   })
 
@@ -362,7 +362,7 @@ describe('执行台账页（delta add-broker-console T2.2）', () => {
     expect(action.textContent).toContain('执行台账')
     fireEvent.click(action)
 
-    expect(await screen.findByTestId('broker-page')).toBeTruthy()
+    await screen.findByTestId('broker-page')
     expect(window.location.pathname).toBe('/broker')
   })
 })

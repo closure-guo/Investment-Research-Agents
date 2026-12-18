@@ -1,9 +1,11 @@
 // ScreeningRulesPane 选股规则分区（delta add-screening-rules-config-ui）
 // 三项规则运行时配置（file > env > default）；成交额以万元呈现/录入，
 // 与后端元口径换算 1 万元 = 10^4 元；保存 PUT 三项整体提交，下一批次生效。
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '../../../components/ui/button'
+import { useResource } from '../../../hooks/useResource'
+import { apiGet } from '../../../lib/api'
 
 interface RuleItem {
   value: number
@@ -74,35 +76,27 @@ function RuleField({ label, hint, item, value, onChange, testId }: RuleFieldProp
 }
 
 export function ScreeningRulesPane() {
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [rules, setRules] = useState<ScreeningRules | null>(null)
-  const [minTradingDays, setMinTradingDays] = useState('')
-  const [minAvgAmountWan, setMinAvgAmountWan] = useState('')
-  const [l2TopN, setL2TopN] = useState('')
+  const { data: rules, status: resourceStatus, reload, setData } = useResource<ScreeningRules>(
+    () => apiGet<ScreeningRules>(RULES_URL),
+    []
+  )
+  // 编辑草稿：null = 跟随 rules 真值（首次加载 / 重试 / 保存回填后立即展示）
+  const [draft, setDraft] = useState<{
+    minTradingDays: string
+    minAvgAmountWan: string
+    l2TopN: string
+  } | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
-  const loadRules = useCallback(async () => {
-    setStatus('loading')
-    try {
-      const resp = await fetch(RULES_URL)
-      if (!resp.ok) throw new Error(`加载失败（${resp.status}）`)
-      const body = (await resp.json()) as ScreeningRules
-      setRules(body)
-      setMinTradingDays(String(body.min_trading_days.value))
-      // 元 → 万元展示；不能整除时保留小数（如 env 注入 5000.5 万）
-      setMinAvgAmountWan(String(body.min_avg_amount_20d.value / WAN_TO_YUAN))
-      setL2TopN(String(body.l2_top_n.value))
-      setSaved(false)
-      setSaveError(null)
-      setStatus('ready')
-    } catch {
-      setStatus('error')
-    }
-  }, [])
-
-  useEffect(() => { void loadRules() }, [loadRules])
+  // 元 → 万元展示；不能整除时保留小数（如 env 注入 5000.5 万）
+  const fields = draft ?? {
+    minTradingDays: rules ? String(rules.min_trading_days.value) : '',
+    minAvgAmountWan: rules ? String(rules.min_avg_amount_20d.value / WAN_TO_YUAN) : '',
+    l2TopN: rules ? String(rules.l2_top_n.value) : '',
+  }
+  const { minTradingDays, minAvgAmountWan, l2TopN } = fields
 
   const save = useCallback(async () => {
     setSaved(false)
@@ -139,10 +133,8 @@ export function ScreeningRulesPane() {
         throw new Error(detail?.detail ?? `保存失败（${resp.status}）`)
       }
       const body = (await resp.json()) as ScreeningRules
-      setRules(body)
-      setMinTradingDays(String(body.min_trading_days.value))
-      setMinAvgAmountWan(String(body.min_avg_amount_20d.value / WAN_TO_YUAN))
-      setL2TopN(String(body.l2_top_n.value))
+      setData(body)
+      setDraft(null)
       setSaved(true)
       toast.success('选股规则已保存')
     } catch (err) {
@@ -150,28 +142,28 @@ export function ScreeningRulesPane() {
     } finally {
       setSaving(false)
     }
-  }, [minAvgAmountWan, minTradingDays, l2TopN])
+  }, [minAvgAmountWan, minTradingDays, l2TopN, setData])
 
   return (
     <div data-testid="screening-rules-pane" className="space-y-6">
-      {status === 'loading' && (
+      {(resourceStatus === 'idle' || resourceStatus === 'loading') && (
         <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>选股规则加载中…</p>
       )}
 
-      {status === 'error' && (
+      {resourceStatus === 'error' && (
         <div
           data-testid="rules-load-error"
           className="flex items-center gap-2 text-xs"
           style={{ color: 'var(--status-error-default)' }}
         >
           <span>选股规则加载失败</span>
-          <Button size="sm" variant="outline" data-testid="rules-retry" onClick={() => void loadRules()}>
+          <Button size="sm" variant="outline" data-testid="rules-retry" onClick={() => reload()}>
             重试
           </Button>
         </div>
       )}
 
-      {status === 'ready' && rules && (
+      {resourceStatus === 'ready' && rules && (
         <div className="rounded-xl p-4 space-y-4" style={{ background: 'var(--bg-overlay-l1)' }}>
           <div>
             <h3 className="text-sm font-medium">选股规则</h3>
@@ -185,7 +177,11 @@ export function ScreeningRulesPane() {
             hint="上市不足该交易日数的次新股在 L1 剔除（原因码 IPO_RECENT）"
             item={rules.min_trading_days}
             value={minTradingDays}
-            onChange={(v) => { setMinTradingDays(v); setSaved(false); setSaveError(null) }}
+            onChange={(v) => {
+              setDraft({ ...fields, minTradingDays: v })
+              setSaved(false)
+              setSaveError(null)
+            }}
             testId="rules-input-min-trading-days"
           />
           <RuleField
@@ -193,7 +189,11 @@ export function ScreeningRulesPane() {
             hint="低于该流动性门槛在 L1 剔除（原因码 ILLIQUID）；后端按元存储（1 万元 = 10⁴ 元）"
             item={{ ...rules.min_avg_amount_20d, min: AMOUNT_WAN_MIN, max: AMOUNT_WAN_MAX }}
             value={minAvgAmountWan}
-            onChange={(v) => { setMinAvgAmountWan(v); setSaved(false); setSaveError(null) }}
+            onChange={(v) => {
+              setDraft({ ...fields, minAvgAmountWan: v })
+              setSaved(false)
+              setSaveError(null)
+            }}
             testId="rules-input-min-avg-amount-wan"
           />
           <RuleField
@@ -201,7 +201,11 @@ export function ScreeningRulesPane() {
             hint="因子打分排序后保留的候选数量（全量名单仍完整落库供在榜统计）"
             item={rules.l2_top_n}
             value={l2TopN}
-            onChange={(v) => { setL2TopN(v); setSaved(false); setSaveError(null) }}
+            onChange={(v) => {
+              setDraft({ ...fields, l2TopN: v })
+              setSaved(false)
+              setSaveError(null)
+            }}
             testId="rules-input-l2-top-n"
           />
 

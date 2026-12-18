@@ -54,36 +54,18 @@ test.describe('场景验收 · 刷新恢复 @live', () => {
       page.getByText('思考中').first().or(page.getByText('思考已完成').first()),
     ).toBeVisible({ timeout: 30_000 })
 
-    // 关键断言 2：思考不分裂——assistant 回复容器（含思考横幅的气泡）
-    // 应只有一条（同一回复续写），而非「历史思考 + 新思考」两条并列。
-    // 等续传事件到达后再统计。
+    // 关键断言 2：思考不分裂——刷新后「思考中」（进行中）至多一个，
+    // 且思考横幅总数不异常膨胀（同一条回复可有多个「思考已完成」分段）。
     await page.waitForTimeout(3000)
-    const assistantBubbles = page.locator('[data-testid="stream-status"]')
-      .or(page.locator('div').filter({ has: page.getByText(/思考中|思考已完成/) }))
-    // 注：快速模式单轮回复应只有一个 assistant 气泡承载思考。
-    // 修复前 bug：历史思考气泡 + 新思考气泡两条 → count>=2。
-    // 这里宽松断言：思考横幅按钮（每个气泡顶部一个）数量不异常膨胀。
     const thinkingBanners = page.getByText(/思考中|思考已完成/)
     const count = await thinkingBanners.count()
-    // 同一条回复的 timeline 可有多个「思考已完成」分段（thinking_to_answer 分段），
-    // 但「思考中」（进行中）至多一个，且不应因刷新而新建第二条 chat 气泡。
-    // 宽松上界：思考分段 ≤ 5（正常单轮思考分段数）；>5 提示分裂/重复。
+    expect(count).toBeGreaterThan(0)
     expect(count).toBeLessThanOrEqual(5)
+    expect(await page.getByText('思考中').count()).toBeLessThanOrEqual(1)
 
-    // 关键断言 3：assistant 回复气泡（承载思考/工具的容器）只有一条——
-    // 刷新恢复后续传事件复用重建的同一 chat 消息，不新建第二条气泡。
-    // 通过「停止生成」仍在（流式进行中）+ 思考横幅在单一容器内验证。
-    // remove-standalone-stop-button：停止入口唯一化为输入框 composer-stop，
-    // 页面级「停止生成」按钮已删除——流式进行中的观察代理随之改为 composer-stop 可见。
+    // 关键断言 3：流式仍在进行（停止入口可见），且思考内容仍在视口内
     await expect(page.getByTestId('composer-stop')).toBeVisible({ timeout: 5_000 })
-    // 修复前 bug：历史思考气泡 + 新思考气泡两条并列（本用例会捕获到 >1 个回复容器）。
-    // 用页面级结构断言：含「思考」的 assistant 气泡容器数 == 1。
-    const bubblesWithThinking = page.locator('div').filter({
-      has: page.getByText(/正在搜索|思考中|思考已完成/),
-    }).filter({ hasNot: page.locator('div div div div') }) // 收紧到气泡层级
-    // 宽松验证：整页「正在搜索」状态指示归属于当前这一条回复（不重复出现多个独立回复头）。
-    // 最终：确认流式仍在推进或已产出正文（无整段丢失）。
-    await expect(page.getByText(/正在搜索|思考已完成|平安银行/).first()).toBeVisible({ timeout: 15_000 })
+    await expect(thinkingBanners.first()).toBeVisible({ timeout: 15_000 })
   })
 
   test('深度模式流式进行中刷新：内容不消失，replay 重建完整管线与思考', async ({ page }) => {

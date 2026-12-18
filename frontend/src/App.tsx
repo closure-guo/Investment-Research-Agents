@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo, cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo, useReducer, cloneElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -16,6 +16,12 @@ import { PipelineGraph } from './PipelineGraph'
 import { TimelineRenderer, type TimelineBannerComponents } from './TimelineRenderer'
 import { useClickOutside } from './useClickOutside'
 import { usePathname, navigate } from './route'
+import {
+  appUiReducer,
+  initialAppUiState,
+  quickChannelReducer,
+  initialQuickChannelState,
+} from './lib/appUi'
 import { DownloadCenter } from './pages/downloads/DownloadCenter'
 import { ScreeningPage } from './pages/screening/ScreeningPage'
 import { MemoryPage } from './pages/memory/MemoryPage'
@@ -70,25 +76,6 @@ import {
   type CapabilityMatrix,
 } from './llmConfig'
 import { SettingsCenterPage, type ModuleId } from './pages/settings/SettingsCenterPage'
-
-// 搜索类工具集合：这类工具的状态与结果由独立搜索横幅（SearchBanner）承载，
-// 不进入工具调用横幅（ToolCallBanner），避免同一搜索行为同时出现两个横幅。
-export const SEARCH_TOOL_NAMES = new Set<string>(['web_search', 'batch_web_search'])
-
-// 判断工具是否为搜索类（web_search / batch_web_search）
-export function isSearchTool(name: string): boolean {
-  return SEARCH_TOOL_NAMES.has(name)
-}
-
-// 从思考内容中提取首个 ## 二级标题作为思考横幅展示标题。
-// 策略对齐：LLM 按信息密度决定输出 ## 标题分层 / **加粗** 分段 / 无标题，
-// 仅 ## 层级标题提取为横幅标题，**加粗** 与无格式返回 undefined。
-export function extractThinkingTitle(content: string): string | undefined {
-  if (!content) return undefined
-  // 允许 ## 前有空白（Markdown 缩进），## 后必须有空格，标题末尾空白被裁剪
-  const match = content.match(/^\s*##\s+(.+?)\s*$/m)
-  return match ? match[1] : undefined
-}
 
 // ── Pipeline steps 定义已迁移至 pipelineTree.LAYER_TREE_CONFIG（分层时间轴）──
 
@@ -221,7 +208,12 @@ export default function App() {
   }, [])
   // 设置中心页激活分区（add-agent-settings-center）：undefined = 默认 LLM 配置；
   // 强制配置入口（无 apiKey 提交等）跳转时聚焦 LLM 分区
-  const [settingsFocus, setSettingsFocus] = useState<ModuleId | undefined>(undefined)
+  const [uiState, dispatchUi] = useReducer(appUiReducer, undefined, initialAppUiState)
+  const { settingsFocus, drawerMessage, panelMessage, paletteOpen } = uiState
+  const openSettings = useCallback((module: ModuleId | undefined) => {
+    dispatchUi({ type: 'focusSettings', module })
+    navigate('/settings')
+  }, [])
   // 后端默认 LLM 配置（GET /api/llm-config），用作设置面板输入框 placeholder（delta 5.3）
   const [backendDefaults, setBackendDefaults] = useState<{ model: string; baseUrl: string; thinking: string }>({ model: '', baseUrl: '', thinking: 'enabled' })
   // add-collapsible-sidebar：侧边栏折叠状态由 SidebarProvider 管理（localStorage 持久化 + Ctrl/Cmd+B）
@@ -274,15 +266,22 @@ export default function App() {
   // quick 模式对话改走 assistant-ui Thread + POST /api/agui/quick（双轨隔离：
   // 不进 streamStore/registry，深度模式渲染零影响）。历史消息仍由 MessageItem
   // 渲染（rebuildSession 快照），Thread 只接管挂载后发起的新 run（调研 §3.3 路径 a）。
-  const [quickActive, setQuickActive] = useState(false)
-  const [quickRunning, setQuickRunning] = useState(false)
+  const [quickChannel, dispatchQuick] = useReducer(
+    quickChannelReducer,
+    undefined,
+    initialQuickChannelState
+  )
+  const {
+    active: quickActive,
+    running: quickRunning,
+    pendingMessage: pendingQuickMessage,
+    epoch: aguiEpoch,
+  } = quickChannel
   // 空态退场动画（replicate-chat-home）：首条消息发出后空态 200ms 淡出再卸载
   const [emptyLeaving, setEmptyLeaving] = useState(false)
   // 会话切换加载过渡（fix-session-switch-flash）：目标会话置 pending 后 detail
   // 加载期间 viewState 会派生出 'empty'，用加载圈过渡避免闪空态首页
   const [sessionSwitching, setSessionSwitching] = useState(false)
-  // 命令面板（polish-dark-mode-shortcuts）：Cmd/Ctrl+K 打开
-  const [paletteOpen, setPaletteOpen] = useState(false)
   // 主题三态（polish-dark-mode-shortcuts）：浅色/深色/跟随系统，持久化 + 系统跟随
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => loadThemeChoice())
   useEffect(() => {
@@ -301,21 +300,8 @@ export default function App() {
   }, [])
   // `/` 聚焦输入框：经包装容器定位 Composer 内部 textarea
   const composerWrapRef = useRef<HTMLDivElement>(null)
-  // 重挂载纪元：会话切换/新建时 +1 → Thread 重置（切换守卫：abort 旧 run + 快照恢复不重复）
-  const [aguiEpoch, setAguiEpoch] = useState(0)
   const quickThreadRef = useRef<QuickThreadHandle>(null)
-  // EmptyState 首条 quick 消息：QuickThread 在 viewState==='empty' 时未挂载（ref=null），
-  // 直接 send 会静默丢弃（Task 4 E2E 发现）。先排队，视图切到聊天、Thread 挂载后补发。
-  const [pendingQuickMessage, setPendingQuickMessage] = useState<string | null>(null)
-  // 导出抽屉：非 null 时渲染 ReportFileDrawer（报告「全部文件」横幅入口）
-  const [drawerMessage, setDrawerMessage] = useState<UIMessage | null>(null)
-  // 报告右侧面板（add-report-side-panel）：非 null 时从右侧滑出展示完整报告
-  const [panelMessage, setPanelMessage] = useState<UIMessage | null>(null)
-  // 切换会话时关闭面板与抽屉（跨会话不串内容；同会话内开合由用户控制保持）
-  useEffect(() => {
-    setDrawerMessage(null)
-    setPanelMessage(null)
-  }, [currentSessionId])
+  // 导出抽屉/报告右侧面板状态由 appUiReducer 管理（切换会话时统一清空）
   const showWarning = useCallback((text: string) => {
     setWarningMessage(text)
     setTimeout(() => setWarningMessage(null), 3000)
@@ -358,6 +344,11 @@ export default function App() {
     })
   }, [store, setAndPersistSession, loadSessions])
 
+  // 切换会话时关闭面板与抽屉（跨会话不串内容；同会话内开合由用户控制保持）
+  useEffect(() => {
+    dispatchUi({ type: 'sessionChanged' })
+  }, [currentSessionId])
+
   // Auto-scroll to bottom：仅在用户未手动上拉时自动滚动（避免抢占手动滚动）
   const userScrolledUpRef = useRef(false)
   const scrollTimerRef = useRef<number | null>(null)
@@ -385,6 +376,14 @@ export default function App() {
   useEffect(() => {
     scrollToBottom()
   }, [messages, scrollToBottom])
+
+  // 卸载时清理待触发的自动滚动定时器：防组件卸载/测试环境销毁后回调仍执行
+  useEffect(
+    () => () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
+    },
+    []
+  )
 
   // selectSession 引用：mount 自动恢复在 selectSession 定义之前执行，经 ref 取最新引用
   const selectSessionRef = useRef<((id: string, forceRebuild?: boolean, opts?: { skipHomeRedirect?: boolean }) => Promise<boolean>) | null>(null)
@@ -458,10 +457,7 @@ export default function App() {
     // （重新选择当前会话不重置，避免误清在看的消息）
     if (sessionId !== currentSessionId) {
       if (quickThreadRef.current?.isRunning()) quickThreadRef.current.abort()
-      setAguiEpoch(e => e + 1)
-      setQuickActive(false)
-      setQuickRunning(false)
-      setPendingQuickMessage(null)
+      dispatchQuick({ type: 'reset' })
     }
     store.switchSession(sessionId)
     setAndPersistSession(sessionId)
@@ -546,10 +542,7 @@ export default function App() {
   const newAnalysis = () => {
     // AG-UI 通道守卫：重置 quick Thread（abort 在途 run + 清空新 run 消息）
     if (quickThreadRef.current?.isRunning()) quickThreadRef.current.abort()
-    setAguiEpoch(e => e + 1)
-    setQuickActive(false)
-    setQuickRunning(false)
-    setPendingQuickMessage(null)
+    dispatchQuick({ type: 'reset' })
     // 断开当前会话的本地 SSE 订阅（不调后端 cancel，后台任务继续运行）
     // delta spec Task 5.3：新建分析仅断开本地订阅
     store.switchSession(null)
@@ -567,10 +560,7 @@ export default function App() {
   const handleSessionsCleared = useCallback(() => {
     // AG-UI 通道守卫：同 newAnalysis，重置 quick Thread（abort 在途 run + 清空新 run 消息）
     if (quickThreadRef.current?.isRunning()) quickThreadRef.current.abort()
-    setAguiEpoch(e => e + 1)
-    setQuickActive(false)
-    setQuickRunning(false)
-    setPendingQuickMessage(null)
+    dispatchQuick({ type: 'reset' })
     // 断开当前会话本地 SSE 订阅 + 清空消息/phase → 派生空态首页
     store.switchSession(null)
     setAndPersistSession(null)
@@ -600,8 +590,7 @@ export default function App() {
 
   const startAnalysis = async (query: string, sessionId: string | null = null) => {
     if (!apiKey.trim()) {
-      setSettingsFocus('llm')
-      navigate('/settings')
+      openSettings('llm')
       return
     }
     // 拦截：当前会话正在运行时不允许提交新消息（delta spec Task 6.2）
@@ -640,11 +629,10 @@ export default function App() {
     }
     if (!quickThreadRef.current) {
       // EmptyState 首发：QuickThread 未挂载，排队待挂载后补发（不丢首条消息）
-      setQuickActive(true)
-      setPendingQuickMessage(message)
+      dispatchQuick({ type: 'queueMessage', message })
       return
     }
-    setQuickActive(true)
+    dispatchQuick({ type: 'activate' })
     quickThreadRef.current.send(message)
   }
 
@@ -778,7 +766,7 @@ export default function App() {
     if (pendingQuickMessage === null) return
     if (!quickThreadRef.current) return // 等待 QuickThread 挂载
     const message = pendingQuickMessage
-    setPendingQuickMessage(null)
+    dispatchQuick({ type: 'consumePending' })
     quickThreadRef.current.send(message)
   }, [pendingQuickMessage, viewState, emptyLeaving])
 
@@ -883,7 +871,7 @@ export default function App() {
   // 快捷键集中注册（polish-dark-mode-shortcuts Task 3.1/3.2）：
   // Ctrl/Cmd+K 命令面板；Ctrl/Cmd+Shift+N 新建会话；`/` 聚焦输入框（输入态抑制在 useHotkeys 内）
   useHotkeys([
-    { key: 'k', modifiers: ['ctrl', 'meta'], description: '打开命令面板', handler: () => setPaletteOpen(true), allowInInput: true },
+    { key: 'k', modifiers: ['ctrl', 'meta'], description: '打开命令面板', handler: () => dispatchUi({ type: 'openPalette' }), allowInInput: true },
     {
       key: 'n',
       modifiers: ['ctrl', 'meta', 'shift'],
@@ -920,7 +908,7 @@ export default function App() {
         onOpenBroker={() => navigate('/broker')}
         onOpenOps={() => navigate('/ops')}
         onOpenResearch={() => navigate('/research')}
-        onOpenSettings={() => { setSettingsFocus(undefined); navigate('/settings') }}
+        onOpenSettings={() => openSettings(undefined)}
         themeChoice={themeChoice}
         onCycleTheme={cycleTheme}
         runningSessionIds={runningSessionIds}
@@ -962,7 +950,7 @@ export default function App() {
           <BrokerConsolePage onBack={() => navigate('/')} />
         ) : pathname === '/ops' ? (
           // 日批运维页（delta add-daily-ops-page T2.1）：当日各批时间线 + 一键补跑 + 选股批次历史
-          <DailyOpsPage onBack={() => navigate('/')} onOpenEvalOps={() => { setSettingsFocus('eval-ops'); navigate('/settings') }} />
+          <DailyOpsPage onBack={() => navigate('/')} onOpenEvalOps={() => openSettings('eval-ops')} />
         ) : pathname === '/settings' ? (
           // 设置中心页（add-agent-settings-center Task 7）：左导航六分区 + 右内容区
           <SettingsCenterPage
@@ -1006,7 +994,7 @@ export default function App() {
               onSend={handleSendFromEmpty}
               apiKey={apiKey}
               capability={capability}
-              onOpenSettings={() => { setSettingsFocus('llm'); navigate('/settings') }}
+              onOpenSettings={() => openSettings('llm')}
               mode={mode}
               setMode={setMode}
               profileName={getActiveProfileName(profileStore)}
@@ -1019,8 +1007,8 @@ export default function App() {
           <>
             {/* Header */}
             <header
-              className="fixed top-0 right-0 z-50 flex items-center justify-between px-6 py-3 transition-[left] duration-200 ease-out"
-              style={{ left: leftInset, background: 'var(--bg-base-default)' }}
+              className="fixed top-0 right-0 z-50 flex items-center justify-between px-6 py-3"
+              style={{ left: leftInset, background: 'var(--bg-base-default)', transition: 'left 200ms ease-out' }}
             >
               <div className="flex items-center gap-3">
                 <div className="w-8 h-8 rounded-lg flex items-center justify-center" style={{ background: 'var(--bg-brand)' }}>
@@ -1031,11 +1019,11 @@ export default function App() {
               <div className="flex items-center gap-4">
                 {lastExportableReport && (
                   <Button data-testid="topbar-files-button" variant="ghost" size="sm"
-                    onClick={() => setDrawerMessage(lastExportableReport!)}>
+                    onClick={() => dispatchUi({ type: 'openDrawer', message: lastExportableReport! })}>
                     <i className="fas fa-folder-open mr-1"></i>查看全部文件
                   </Button>
                 )}
-                <Button variant="ghost" size="sm" onClick={() => { setSettingsFocus(undefined); navigate('/settings') }}>
+                <Button variant="ghost" size="sm" onClick={() => openSettings(undefined)}>
                   <i className="fas fa-cog mr-1"></i>设置
                 </Button>
               </div>
@@ -1049,10 +1037,10 @@ export default function App() {
               onSubmit={handleComposerSubmit}
               onCancel={stopGeneration}
             >
-              <div className="fixed top-0 bottom-0 right-0 transition-[left] duration-200 ease-out" style={{ left: leftInset }} data-testid="thread-main">
+              <div className="fixed top-0 bottom-0 right-0" style={{ left: leftInset, transition: 'left 200ms ease-out' }} data-testid="thread-main">
                 <ThreadMessages
                   onRegenerate={handleRegenerate}
-                  onOpenReport={setPanelMessage}
+                  onOpenReport={(msg) => dispatchUi({ type: 'openPanel', message: msg })}
                   onFeedback={(value) => {
                     // add-user-feedback:点赞/点踩上报(按当前会话解析 trace,后端旁路容错)
                     if (!currentSessionId) return
@@ -1066,10 +1054,14 @@ export default function App() {
                     <>
                       {/* 会话级文件导出入口：报告名横幅（每份报告，标题「名称（代码）」）尾部追加全部文件横幅 */}
                       {exportableReports.map((msg) => (
-                        <ReportNameBanner key={`rb-${msg.id}`} msg={msg} onOpen={setDrawerMessage} />
+                        <ReportNameBanner
+                          key={`rb-${msg.id}`}
+                          msg={msg}
+                          onOpen={(m) => dispatchUi({ type: 'openDrawer', message: m })}
+                        />
                       ))}
                       {lastExportableReport && (
-                        <AllFilesBanner onOpen={() => setDrawerMessage(lastExportableReport!)} />
+                        <AllFilesBanner onOpen={() => dispatchUi({ type: 'openDrawer', message: lastExportableReport! })} />
                       )}
 
                       {/* AG-UI quick 通道（add-assistant-ui-thread）：历史消息由 Thread 渲染
@@ -1084,7 +1076,7 @@ export default function App() {
                           sessionId={currentSessionId}
                           onSessionCreated={handleAguiSessionCreated}
                           onRunFinished={handleAguiRunFinished}
-                          onRunningChange={setQuickRunning}
+                          onRunningChange={(running) => dispatchQuick({ type: 'setRunning', running })}
                           onError={showWarning}
                           onOpenSession={(id) => { void selectSession(id) }}
                         />
@@ -1114,7 +1106,7 @@ export default function App() {
               capability={capability}
               onNewAnalysis={newAnalysis}
               apiKey={apiKey}
-              onOpenSettings={() => { setSettingsFocus('llm'); navigate('/settings') }}
+              onOpenSettings={() => openSettings('llm')}
               profileName={getActiveProfileName(profileStore)}
               profiles={profileStore.profiles}
               activeProfileId={profileStore.activeId}
@@ -1134,17 +1126,17 @@ export default function App() {
 
       {/* 报告导出抽屉（「全部文件」横幅入口） */}
       {drawerMessage && (
-        <ReportFileDrawer drawerMessage={drawerMessage} onClose={() => setDrawerMessage(null)} />
+        <ReportFileDrawer drawerMessage={drawerMessage} onClose={() => dispatchUi({ type: 'closeDrawer' })} />
       )}
 
       {/* 报告右侧面板（add-report-side-panel）：桌面端展示；移动端不渲染（消息流全宽回退，
           摘要卡「打开报告」点击时已同步展开消息流内完整区作为回退） */}
-      <ReportSidePanelWithViewport msg={panelMessage} onClose={() => setPanelMessage(null)} />
+      <ReportSidePanelWithViewport msg={panelMessage} onClose={() => dispatchUi({ type: 'closePanel' })} />
 
       {/* 命令面板（polish-dark-mode-shortcuts）：Cmd/Ctrl+K */}
       <CommandPalette
         open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
+        onClose={() => dispatchUi({ type: 'closePalette' })}
         sessions={sessions}
         onSelectSession={selectSession}
         onNewSession={newAnalysis}
@@ -1389,6 +1381,7 @@ function AppSidebar({ sessions, currentSessionId, onSelect, onDelete, onRename, 
               ) : (
                 <>
                   <div
+                    data-testid="session-name"
                     className="text-sm truncate flex items-center gap-1.5"
                     style={{ color: 'var(--text-default)' }}
                     onDoubleClick={e => {
@@ -1760,6 +1753,8 @@ export function ThinkingBanner({ content, streaming, title, embedded = false }: 
   return (
     <div className={embedded ? '' : 'mb-3'}>
       <button
+        type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}
         className="w-full flex items-center gap-2 px-3 py-2 rounded-lg transition-colors text-left"
         style={{ background: embedded ? 'transparent' : 'var(--bg-overlay-l1)' }}
@@ -1982,7 +1977,7 @@ export function PipelineCard({ msg }: { msg: UIMessage }) {
     <div className="flex justify-start animate-slide-in">
       <div className="max-w-[95%] md:max-w-[90%] w-full">
         <div className="flex items-start gap-3">
-          <div className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1" style={{ background: 'var(--bg-brand)' }}>
+          <div data-testid="assistant-avatar" className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1" style={{ background: 'var(--bg-brand)' }}>
             <i className="fas fa-robot text-white text-xs"></i>
           </div>
           <div className="msg-system rounded-xl rounded-tl-sm overflow-hidden flex-1">
@@ -2071,7 +2066,12 @@ export function PipelineCard({ msg }: { msg: UIMessage }) {
                 {Object.entries(msg.nodeTimelines).map(([node, items]) => (
                   <div key={node} className="mb-2">
                     {node && (
-                      <div className="text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+                      <div
+                        data-testid="pipeline-node-group-title"
+                        data-node={node}
+                        className="text-xs font-semibold mb-1"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
                         {nodeDisplayName(node)}
                       </div>
                     )}
@@ -2251,7 +2251,7 @@ export function ReportCard({ msg, variant = 'inline', onOpenPanel }: {
     <div className="flex justify-start animate-slide-in">
       <div className="max-w-[95%] md:max-w-[90%] w-full">
         <div className="flex items-start gap-3">
-          <div className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1" style={{ background: 'var(--bg-brand)' }}>
+          <div data-testid="assistant-avatar" className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0 mt-1" style={{ background: 'var(--bg-brand)' }}>
             <i className="fas fa-robot text-white text-xs"></i>
           </div>
           <div className="msg-system rounded-xl rounded-tl-sm overflow-hidden flex-1">
@@ -2551,8 +2551,8 @@ export function ChatInputBar({ onSend, leftInset, mode, setMode, capability, onN
 
   return (
     <div
-      className="fixed bottom-0 right-0 z-40 px-4 pb-4 pt-2 transition-[left] duration-200 ease-out"
-      style={{ left: leftInset, background: 'linear-gradient(to top, var(--bg-base-default) 80%, transparent)' }}
+      className="fixed bottom-0 right-0 z-40 px-4 pb-4 pt-2"
+      style={{ left: leftInset, background: 'linear-gradient(to top, var(--bg-base-default) 80%, transparent)', transition: 'left 200ms ease-out' }}
     >
       <div className="max-w-3xl mx-auto">
         <div className="glass-input rounded-2xl p-2">

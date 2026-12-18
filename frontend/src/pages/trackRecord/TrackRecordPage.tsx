@@ -1,8 +1,10 @@
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import ReactECharts from 'echarts-for-react'
 import type { CurrentStanceResponse, EquityCurvePoint, PredictionRecord, PredictionsResponse, SegmentDimension, TrackRecordOverview } from '../../types'
 import { Button } from '../../components/ui/button'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import { navigate } from '../../route'
 import { cssVar } from '../../Charts'
 import { loadTrackPrefs, type TrackTimeSpan } from '../../lib/trackPrefs'
@@ -103,15 +105,8 @@ function riskColor(score: number | null) {
 }
 
 export function TrackRecordPage({ onBack }: { onBack: () => void }) {
-  const [overview, setOverview] = useState<TrackRecordOverview | null>(null)
-  const [records, setRecords] = useState<PredictionRecord[] | null>(null)
-  const [curve, setCurve] = useState<EquityCurvePoint[] | null>(null)
-  const [segments, setSegments] = useState<SegmentDimension[] | null>(null)
-  const [currentStance, setCurrentStance] = useState<PredictionRecord[] | null>(null)
-  const [currentStanceError, setCurrentStanceError] = useState(false)
   const [version, setVersion] = useState<number | 'all' | null>(null)
   const [trackFilter, setTrackFilter] = useState<'' | 'pool_factor' | 'user'>('')
-  const [error, setError] = useState(false)
   const [sortBy, setSortBy] = useState<string>('created_at')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const [keywordInput, setKeywordInput] = useState('')
@@ -121,51 +116,8 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
   // update-prediction-log-tabs:状态 tab——open=当前持有(与总览卡同口径)/resolved=已判定/''=全部
   const [statusFilter, setStatusFilter] = useState<'open' | 'resolved' | 'not_held' | ''>('open')
   const [page, setPage] = useState(1)
-  const [total, setTotal] = useState(0)
   // update-track-record-display-clarity:同日重复折叠——展开组 key 集合(当前页前端作用域)
   const [expandedDups, setExpandedDups] = useState<Set<string>>(new Set())
-
-  const load = useCallback(async (ver: number | 'all' | null, track: '' | 'pool_factor' | 'user') => {
-    setError(false)
-    try {
-      const qs = new URLSearchParams()
-      if (ver !== null) qs.set('version', String(ver))
-      if (track) qs.set('analysis_track', track)
-      const q = qs.toString()
-      const [ovResp, cvResp, sgResp] = await Promise.all([
-        fetch(`/api/v1/track-record/overview${q ? `?${q}` : ''}`),
-        fetch(`/api/v1/track-record/equity-curve${q ? `?${q}` : ''}`),
-        fetch('/api/v1/track-record/segments'),
-      ])
-      if (!ovResp.ok || !cvResp.ok || !sgResp.ok) throw new Error(String(ovResp.status))
-      setOverview((await ovResp.json()) as TrackRecordOverview)
-      const cv = (await cvResp.json()) as { points: EquityCurvePoint[] }
-      // 时间跨度窗口在拉取后裁剪（见 windowCurveByTimeSpan；默认 'all' 不过滤）
-      setCurve(windowCurveByTimeSpan(cv.points, loadTrackPrefs().timeSpan))
-      const sg = (await sgResp.json()) as { dimensions: SegmentDimension[] }
-      setSegments(sg.dimensions)
-    } catch {
-      setError(true)
-      toast.error('战绩数据加载失败')
-    }
-
-    // 当前立场视图独立加载(add-current-stance-view):失败显示显式失败文案,
-    // 不静默降级为空态冒充「无观点」
-    try {
-      const csResp = await fetch('/api/v1/track-record/current')
-      if (!csResp.ok) throw new Error(String(csResp.status))
-      const cs = (await csResp.json()) as CurrentStanceResponse
-      // 200 但缺 current 数组 = 契约违约：按失败处理（显式失败文案），
-      // 不静默降级为空态冒充「无观点」（setCurrentStance(undefined) 还会炸渲染）
-      if (!Array.isArray(cs.current)) throw new Error('malformed current stance payload')
-      setCurrentStance(cs.current)
-      setCurrentStanceError(false)
-    } catch {
-      setCurrentStanceError(true)
-    }
-  }, [])
-
-  useEffect(() => { void load(version, trackFilter) }, [load, version, trackFilter])
 
   // 观点日志按服务端排序/过滤/分页重新拉取（add-track-record-sort-filter）
   const predictionsUrl = useCallback(() => {
@@ -183,22 +135,62 @@ export function TrackRecordPage({ onBack }: { onBack: () => void }) {
     return `/api/v1/track-record/predictions${q ? `?${q}` : ''}`
   }, [sortBy, sortDir, applied, page, statusFilter, trackFilter])
 
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const resp = await fetch(predictionsUrl())
-        if (!resp.ok) throw new Error(String(resp.status))
-        const data = (await resp.json()) as PredictionsResponse
-        if (cancelled) return
-        setRecords(data.predictions)
-        setTotal(data.total)
-      } catch {
-        if (!cancelled) setError(true)
+  // 总览/净值曲线/分段统计：三请求同批，加载错误与重试统一走 useResource
+  const { data: summary, status: summaryStatus } = useResource<{
+    overview: TrackRecordOverview
+    curve: EquityCurvePoint[]
+    segments: SegmentDimension[]
+  }>(
+    async () => {
+      const qs = new URLSearchParams()
+      if (version !== null) qs.set('version', String(version))
+      if (trackFilter) qs.set('analysis_track', trackFilter)
+      const q = qs.toString()
+      const [overview, curvePayload, segmentsPayload] = await Promise.all([
+        apiGet<TrackRecordOverview>(`/api/v1/track-record/overview${q ? `?${q}` : ''}`),
+        apiGet<{ points: EquityCurvePoint[] }>(`/api/v1/track-record/equity-curve${q ? `?${q}` : ''}`),
+        apiGet<{ dimensions: SegmentDimension[] }>('/api/v1/track-record/segments'),
+      ])
+      return {
+        overview,
+        // 时间跨度窗口在拉取后裁剪（见 windowCurveByTimeSpan；默认 'all' 不过滤）
+        curve: windowCurveByTimeSpan(curvePayload.points, loadTrackPrefs().timeSpan),
+        segments: segmentsPayload.dimensions,
       }
-    })()
-    return () => { cancelled = true }
-  }, [predictionsUrl])
+    },
+    [version, trackFilter],
+    { onError: () => toast.error('战绩数据加载失败') }
+  )
+
+  // 当前立场视图独立加载(add-current-stance-view):失败显示显式失败文案,
+  // 不静默降级为空态冒充「无观点」
+  const { data: currentStancePayload, status: currentStanceStatus } = useResource<CurrentStanceResponse>(
+    () =>
+      apiGet<CurrentStanceResponse>('/api/v1/track-record/current', (raw) => {
+        const cs = raw as CurrentStanceResponse
+        // 200 但缺 current 数组 = 契约违约：按失败处理（显式失败文案），
+        // 不静默降级为空态冒充「无观点」
+        if (!cs || !Array.isArray(cs.current)) throw new Error('malformed current stance payload')
+        return cs
+      }),
+    [version, trackFilter]
+  )
+
+  // 观点日志列表（服务端排序/过滤/分页）
+  const { data: predictionsData, status: predictionsStatus } = useResource<PredictionsResponse>(
+    () => apiGet<PredictionsResponse>(predictionsUrl()),
+    [predictionsUrl]
+  )
+
+  // 保持旧数据直到新响应到达（请求期间不闪「加载中」）；错误态覆盖整页
+  const overview = summary?.overview ?? null
+  const curve = summary?.curve ?? null
+  const segments = summary?.segments ?? null
+  const currentStance = currentStancePayload?.current ?? null
+  const currentStanceError = currentStanceStatus === 'error'
+  const records = predictionsData?.predictions ?? null
+  const total = predictionsData?.total ?? 0
+  const error = summaryStatus === 'error' || predictionsStatus === 'error'
 
   const onStatusTab = (tab: 'open' | 'resolved' | 'not_held' | '') => {
     if (tab !== statusFilter) {

@@ -289,7 +289,7 @@ class TestMinYearCheck:
 
     def test_exactly_2_years_ok(self, client):
         df = pd.DataFrame({"报告日": ["20241231", "20231231"], "value": [1, 2]})
-        client._check_min_years(df, "600519")  # should not raise
+        assert client._check_min_years(df, "600519") is None  # 边界值：恰好 2 年放行
 
 
 class TestFetchIndexKlineFallback:
@@ -1801,3 +1801,96 @@ class TestFetchSymbolShareHistory:
     def test_missing_share_column_returns_none(self, mock_ak, client):
         mock_ak.stock_zh_a_daily.return_value = self._frame().drop(columns=["outstanding_share"])
         assert client.fetch_symbol_share_history("600519", "2026-11-24", "2026-11-25") is None
+
+
+class TestAkShareRealApiContract:
+    """真实 akshare API 对账：整模块 MagicMock 会把端点改名/签名漂移吞成静默通过。
+
+    静态扫描源码中所有 ``ak.<端点>`` 引用与调用点，对已安装的真实 akshare 校验：
+    1) 端点属性存在；2) 调用 kwargs / 位置参数数量能被真实签名 bind 接受。
+    这样只需升级 akshare 或改调用参数，契约测试先红，不依赖人工记忆。
+    """
+
+    def test_referenced_endpoints_exist_and_signatures_accept_call_sites(self):
+        import ast
+        import inspect
+        from pathlib import Path
+
+        import akshare
+
+        src_root = Path(__file__).resolve().parents[2] / "src" / "finance_agent"
+        refs: set[str] = set()
+        calls: list[tuple[str, str, int, list, list]] = []
+        for path in src_root.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            imports_ak = any(
+                isinstance(node, ast.Import)
+                and any(a.name == "akshare" and a.asname == "ak" for a in node.names)
+                for node in ast.walk(tree)
+            )
+            if not imports_ak:
+                continue
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "ak"
+                ):
+                    refs.add(node.attr)
+                if not isinstance(node, ast.Call):
+                    continue
+                fn = node.func
+                attr = None
+                call_args: list[ast.expr] = []
+                # 直接调用 ak.foo(...)
+                if (
+                    isinstance(fn, ast.Attribute)
+                    and isinstance(fn.value, ast.Name)
+                    and fn.value.id == "ak"
+                ):
+                    attr = fn.attr
+                    call_args = list(node.args)
+                # _call_ak(ak.foo, ...)
+                elif (
+                    isinstance(fn, ast.Name)
+                    and fn.id == "_call_ak"
+                    and node.args
+                    and isinstance(node.args[0], ast.Attribute)
+                    and isinstance(node.args[0].value, ast.Name)
+                    and node.args[0].value.id == "ak"
+                ):
+                    attr = node.args[0].attr
+                    call_args = list(node.args[1:])
+                if attr is None:
+                    continue
+                if any(isinstance(a, ast.Starred) for a in call_args) or any(
+                    k.arg is None for k in node.keywords
+                ):
+                    continue
+                # _call_ak 自身的包装参数不转发给 akshare 端点
+                is_wrapper_call = isinstance(fn, ast.Name) and fn.id == "_call_ak"
+                wrapper_kw = {"failure_sink"} if is_wrapper_call else set()
+                kw_names = [k.arg for k in node.keywords if k.arg and k.arg not in wrapper_kw]
+                calls.append((path.name, attr, node.lineno, call_args, kw_names))
+
+        assert refs, "源码中应存在 ak.* 端点引用"
+        missing = sorted(ref for ref in refs if not hasattr(akshare, ref))
+        assert missing == [], f"akshare 端点不存在（升级改名/误拼）: {missing}"
+
+        problems: list[str] = []
+        checked = 0
+        for filename, attr, lineno, args, kwargs in calls:
+            real = getattr(akshare, attr, None)
+            if real is None:
+                continue
+            try:
+                sig = inspect.signature(real)
+            except (TypeError, ValueError):
+                continue
+            try:
+                sig.bind(*([None] * len(args)), **dict.fromkeys(kwargs, None))
+            except TypeError as exc:
+                problems.append(f"{filename}:{lineno} ak.{attr} 调用签名不兼容: {exc}")
+            checked += 1
+        assert checked > 0
+        assert problems == [], "\n".join(problems)

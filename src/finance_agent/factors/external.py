@@ -27,13 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from finance_agent.factors.eval_engine import MarketPanel
-from finance_agent.factors.monthly import (  # noqa: PLC2701 - 预检/面板口径单一来源（同先例）
-    _panel_from_snapshot,
-    _preflight,
-    _rejected_gate_detail,
-    _rejection_reason,
-)
-from finance_agent.factors.validate import admit_candidates
+from finance_agent.factors.panel import load_panel_window as _panel_from_snapshot
+from finance_agent.factors.validate import admit_batch
 
 # 通道来源标注（逐字；库内 factors.source 列值——与 proposal/builtin 并列）
 EXTERNAL_SOURCE = "external"
@@ -84,51 +79,37 @@ def run_factor_external_import(
         }
         for raw in candidates
     ]
-    positions, admissible, failures = _preflight(normalized)
+    batch = admit_batch(
+        normalized,
+        panel,
+        seed=seed,
+        db_path=db_path,
+        ledger_source=ledger_source,
+        panel_provider=lambda: _panel_from_snapshot(snapshot_db_path),
+    )
     rejections: list[dict[str, Any]] = [
         {
             "expression": normalized[position]["expression"],
             "gate": None,
             "reason": reason,
         }
-        for position, reason in sorted(failures.items())
+        for position, reason in sorted(batch.failures.items())
     ]
-    outcomes: list[dict[str, Any] | None] = [None] * len(normalized)
-
-    admitted = 0
-    if admissible:
-        resolved_panel = panel if panel is not None else _panel_from_snapshot(snapshot_db_path)
-        results = admit_candidates(
-            admissible,
-            resolved_panel,
-            seed=seed,
-            db_path=db_path,
-            ledger_source=ledger_source,
-        )
-        for position, result in zip(positions, results, strict=True):
-            if result.factor_id is not None:
-                admitted += 1
-                outcomes[position] = {"admitted": True, "factor_id": result.factor_id}
-                continue
-            rejection = {
-                "expression": normalized[position]["expression"],
-                "gate": result.rejected_gate,
-                "reason": _rejection_reason(result),
-                # 判定读数（阈值/统计量等）：拒收可判读，不再只给原因码
-                "detail": _rejected_gate_detail(result),
-            }
-            rejections.append(rejection)
-            outcomes[position] = {
-                "admitted": False,
-                "gate": rejection["gate"],
-                "reason": rejection["reason"],
-                "detail": rejection["detail"],
-            }
-
+    for position in batch.positions:
+        outcome = batch.outcomes[position]
+        if outcome is not None and not outcome["admitted"]:
+            rejections.append(
+                {
+                    "expression": normalized[position]["expression"],
+                    "gate": outcome["gate"],
+                    "reason": outcome["reason"],
+                    "detail": outcome["detail"],
+                }
+            )
     return {
-        "admitted": admitted,
-        "rejected": len(admissible) - admitted,
-        "errors": len(failures),
+        "admitted": batch.admitted,
+        "rejected": batch.rejected,
+        "errors": batch.errors,
         "rejections": rejections,
-        "outcomes": outcomes,
+        "outcomes": batch.outcomes,
     }

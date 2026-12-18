@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '../../components/ui/button'
+import { useResource } from '../../hooks/useResource'
+import { apiRequest } from '../../lib/api'
 import { EventWatchlistCard } from './EventWatchlistCard'
 import { FactorSignalCard } from './FactorSignalCard'
 import { L2ForwardScorecardCard } from './L2ForwardScorecardCard'
@@ -92,15 +94,12 @@ export function ScreeningPage({
 }) {
   // null = 加载中；error = 接口失败（与「无成功批次」空态严格区分）
   const [poolTier, setPoolTier] = useState<PoolTier>('main')
-  const [data, setData] = useState<ScreeningPoolResponse | null>(null)
-  const [error, setError] = useState(false)
   const [hoverSymbol, setHoverSymbol] = useState<string | null>(null)
   const [queue, setQueue] = useState<ScreeningQueueEntry[]>([])
   const [removed, setRemoved] = useState<ScreeningRemoval[]>([])
   const [analyzing, setAnalyzing] = useState(false)
   const [analyzeMessage, setAnalyzeMessage] = useState<string | null>(null)
   const timerRef = useRef<number | null>(null)
-  const loadSeqRef = useRef(0)
 
   const stopPolling = useCallback(() => {
     if (timerRef.current !== null) {
@@ -134,42 +133,39 @@ export function ScreeningPage({
     }, pollIntervalMs)
   }, [poll, pollIntervalMs])
 
-  const load = useCallback(
-    async (tier: PoolTier) => {
-      const seq = ++loadSeqRef.current
-      setError(false)
-      setData(null)
-      try {
-        // 主档不带参数（缺省即 main，与既有请求零漂移）；小市值档显式带档位。
-        // init 显式传 undefined：测试以 toHaveBeenCalledWith(url, undefined) 钉住双参形态
-        const resp = await fetch(
-          tier === 'main' ? '/api/screening/pool' : `/api/screening/pool?pool=${tier}`,
-          undefined
-        )
-        if (!resp.ok) throw new Error(String(resp.status))
-        const body = (await resp.json()) as ScreeningPoolResponse
-        if (seq !== loadSeqRef.current) return // 迟到的旧档响应丢弃
-        setData(body)
+  // 池数据：请求竞态/加载错误/重试统一由 useResource 状态机拥有；
+  // 成功后同步队列（切回主档时按队列恢复轮询）
+  const {
+    data: resourceData,
+    status: resourceStatus,
+    reload,
+  } = useResource<ScreeningPoolResponse>(
+    () =>
+      // 主档不带参数（缺省即 main，与既有请求零漂移）；小市值档显式带档位。
+      // init 显式传 undefined：测试以 toHaveBeenCalledWith(url, undefined) 钉住双参形态
+      apiRequest<ScreeningPoolResponse>(
+        poolTier === 'main' ? '/api/screening/pool' : `/api/screening/pool?pool=${poolTier}`,
+        undefined
+      ),
+    [poolTier],
+    {
+      onError: () => toast.error('选股池加载失败'),
+      onSuccess: (body) => {
         setQueue(body.queue ?? [])
-        // 切档回主档恢复轮询（终审修正）：switchTier 切档即停，load 切回主档若不
-        // 重启 → 「主→小市值→主」后徽标冻结到下次分析/刷新。队列仍有 queued/running
-        // 时重启（startPolling 自带 timer 去重，重复调用安全）；无活动条目则不轮询。
-        if (tier === 'main' && (body.queue ?? []).some(item => ACTIVE_QUEUE_STATES.has(item.state))) {
+        // 切档回主档恢复轮询：switchTier 切档即停，load 切回主档若不重启 → 徽标
+        // 冻结到下次分析/刷新。队列仍有 queued/running 时重启（startPolling 自带去重）
+        if (
+          poolTier === 'main' &&
+          (body.queue ?? []).some(item => ACTIVE_QUEUE_STATES.has(item.state))
+        ) {
           startPolling()
         }
-      } catch {
-        if (seq !== loadSeqRef.current) return
-        setError(true)
-        toast.error('选股池加载失败')
-      }
-    },
-    [startPolling]
+      },
+    }
   )
-
+  const data = resourceStatus === 'ready' ? resourceData : null
+  const error = resourceStatus === 'error'
   // 档位切换即重取；切回重取保证数据与对应档位严格对应
-  useEffect(() => {
-    void load(poolTier)
-  }, [load, poolTier])
   useEffect(() => stopPolling, [stopPolling])
 
   const switchTier = useCallback(
@@ -433,7 +429,7 @@ export function ScreeningPage({
         {error ? (
           <div data-testid="screening-error" className="flex items-center gap-2 text-sm text-foreground">
             选股池加载失败
-            <Button variant="ghost" size="sm" onClick={() => { void load(poolTier) }}>
+            <Button variant="ghost" size="sm" onClick={() => reload()}>
               重试
             </Button>
           </div>

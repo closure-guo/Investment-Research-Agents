@@ -198,8 +198,8 @@ describe('EventWatchlistCard 清单渲染', () => {
     render(<EventWatchlistCard />)
 
     const scroll = await screen.findByTestId('event-watchlist-scroll')
-    expect(scroll.className).toContain('overflow-y-auto')
-    expect(scroll.getAttribute('data-max-height')).toBe('420')
+    expect(scroll.style.maxHeight).toBe('420px')
+    expect(scroll.style.overflowY).toBe('auto')
     expect(screen.getByTestId('event-watchlist-count').textContent).toContain('60')
     expect(screen.getAllByTestId(/^event-watchlist-row-/)).toHaveLength(50)
 
@@ -217,8 +217,8 @@ describe('EventWatchlistCard 清单渲染', () => {
     expect(screen.queryByTestId('event-evidence-1')).toBeNull()
 
     fireEvent.click(screen.getByTestId('event-row-toggle-1'))
-    expect(await screen.findByTestId('event-element-1-report_period')).toBeTruthy()
-    expect(screen.getByTestId('event-evidence-1')).toBeTruthy()
+    await screen.findByTestId('event-element-1-report_period')
+    screen.getByTestId('event-evidence-1')
 
     fireEvent.click(screen.getByTestId('event-row-toggle-1'))
     await waitFor(() => expect(screen.queryByTestId('event-element-1-report_period')).toBeNull())
@@ -231,7 +231,7 @@ describe('EventWatchlistCard 清单渲染', () => {
     const row = await screen.findByTestId('event-watchlist-row-1')
     // 明细默认折叠（固定高度滚动框内），断言要素前先展开
     fireEvent.click(screen.getByTestId('event-row-toggle-1'))
-    expect(screen.getByTestId('event-watchlist-card')).toBeTruthy()
+    screen.getByTestId('event-watchlist-card')
     // 来源标识
     expect(within(row).getByTestId('event-source-badge-1').textContent).toContain('业绩预告')
     // 标的与名称
@@ -514,7 +514,7 @@ describe('EventWatchlistCard 空态与失败态', () => {
 
     fireEvent.click(screen.getByTestId('event-watchlist-retry'))
 
-    expect(await screen.findByTestId('event-watchlist-row-1')).toBeTruthy()
+    await screen.findByTestId('event-watchlist-row-1')
     expect(screen.queryByTestId('event-watchlist-error')).toBeNull()
     expect(watchlistCalls).toHaveLength(2)
   })
@@ -523,7 +523,7 @@ describe('EventWatchlistCard 空态与失败态', () => {
     mockFetch({ watchlist: { items: null as unknown as EventWatchlistItem[] } })
     render(<EventWatchlistCard />)
 
-    expect(await screen.findByTestId('event-watchlist-error')).toBeTruthy()
+    await screen.findByTestId('event-watchlist-error')
     expect(screen.queryByTestId('event-watchlist-empty')).toBeNull()
   })
 })
@@ -541,7 +541,7 @@ describe('EventWatchlistCard source 过滤', () => {
     const filter = screen.getByTestId('event-source-filter') as HTMLSelectElement
     fireEvent.change(filter, { target: { value: 'cbb' } })
 
-    expect(await screen.findByTestId('event-watchlist-row-9')).toBeTruthy()
+    await screen.findByTestId('event-watchlist-row-9')
     expect(watchlistCalls[watchlistCalls.length - 1].source).toBe('cbb')
     expect(screen.queryByTestId('event-watchlist-row-1')).toBeNull()
   })

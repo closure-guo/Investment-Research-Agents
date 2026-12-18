@@ -41,25 +41,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from finance_agent.data.snapshot import (
-    _parse_date_param,  # noqa: PLC2701 - 私有跨模块导入与 monitor 同先例（日期严格解析单一来源）
-    init_snapshot_db,
-    latest_snapshot_date,
-)
-from finance_agent.factors.constraints import ADMISSION_PANEL_LOOKBACK_DAYS
 from finance_agent.factors.dsl import (
     AstNode,
     Call,
     DSLParseError,
-    FactorComplexityError,
     parse,
 )
 from finance_agent.factors.eval_engine import MarketPanel
 from finance_agent.factors.library import list_factors, list_ic_series
-from finance_agent.factors.monitor import (  # noqa: PLC2701 - 面板取数辅助单一来源（同包先例）
-    _load_panel,
-    _recent_trade_dates,
-)
+from finance_agent.factors.panel import load_panel_window
 from finance_agent.factors.propose import (
     MIN_BROAD_BATCH_N,
     GatewayProposalClient,
@@ -69,7 +59,7 @@ from finance_agent.factors.propose import (
 )
 from finance_agent.factors.review import run_post_admission_review
 from finance_agent.factors.tools import IC_WINDOW
-from finance_agent.factors.validate import AdmissionResult, admit_candidates
+from finance_agent.factors.validate import admit_batch
 from finance_agent.outcome.ops.model import list_job_runs
 
 logger = logging.getLogger(__name__)
@@ -198,77 +188,8 @@ def _operator_ic(*, db_path: str | Path | None = None, window: int = IC_WINDOW) 
 def _panel_from_snapshot(
     snapshot_db_path: str | Path | None, *, as_of: str | None = None
 ) -> MarketPanel:
-    """快照库 → 准入面板（fail loud：空库/深度不足/窗口内无数据 → ``ValueError``）。
-
-    准入面板深度 = ``ADMISSION_PANEL_LOOKBACK_DAYS``（≥500 交易日，**独立于**衰减
-    监控的 ``DECAY_WINDOW+30`` 口径）——闸①缺失率含热身期 NaN，浅面板使长窗因子
-    结构性拒收；可用深度不足下限 → fail loud（MUST NOT 以浅面板放行评估，
-    unify-quant-research-architecture D1）。
-    """
-    init_snapshot_db(snapshot_db_path)  # 幂等建表：空库读也确定（不抛 no such table）
-    resolved = as_of
-    if resolved is None:
-        resolved = latest_snapshot_date(snapshot_db_path)
-        if resolved is None:
-            raise ValueError("快照库为空：无法构造因子准入面板（先跑 market_snapshot_daily）")
-    else:
-        resolved = _parse_date_param(resolved, param="as_of").isoformat()
-    dates = _recent_trade_dates(
-        snapshot_db_path, as_of=resolved, limit=ADMISSION_PANEL_LOOKBACK_DAYS
-    )
-    if not dates:
-        raise ValueError(f"快照库在 {resolved} 前无数据：无法构造因子准入面板")
-    if len(dates) < ADMISSION_PANEL_LOOKBACK_DAYS:
-        raise ValueError(
-            f"准入面板深度不足：可用 {len(dates)} 个交易日 < 下限 "
-            f"{ADMISSION_PANEL_LOOKBACK_DAYS}（先补历史回填："
-            "scripts/backfill_market_snapshot.py）"
-        )
-    return _load_panel(snapshot_db_path, dates=dates)
-
-
-def _rejection_reason(result: AdmissionResult) -> str:
-    """拒收原因码（实际执行过的闸口中首个未过者；编排契约保证拒收必有未过闸口）。"""
-    for gate in result.gates:
-        if not gate.passed:
-            return str(gate.reason)
-    return "UNKNOWN"
-
-
-def _rejected_gate_detail(result: AdmissionResult) -> dict[str, Any]:
-    """拒收闸口的判定读数（首个未过闸口的 detail；编排契约保证拒收必有未过闸口）。
-
-    与 ``_rejection_reason`` 同源同序——拒收记录携带读数（missing_rate/icir 等），
-    使外部导入/收割批的拒收可判读（add-factor-harvest-bridge）。
-    """
-    for gate in result.gates:
-        if not gate.passed:
-            return dict(gate.detail)
-    return {}
-
-
-def _preflight(
-    candidates: list[dict[str, Any]],
-) -> tuple[list[int], list[dict[str, Any]], dict[int, str]]:
-    """逐条 DSL 预检：不可解析者不进批量准入（单条失败不阻断整批）。
-
-    预检 = 与提案合同同一套 ``parse``（含默认复杂度硬约束）。返回（可准入候选的
-    原位置, 可准入候选, {原位置: 错误原文}）；预检失败明细由调用方计入 ``errors``
-    与 ``rejections``（gate=None）。位置显式携带——批量准入结果按可准入顺序返回，
-    逐字重复的候选不得靠值反查位置（``list.index`` 会错配）。
-    """
-    positions: list[int] = []
-    admissible: list[dict[str, Any]] = []
-    failures: dict[int, str] = {}
-    for position, candidate in enumerate(candidates):
-        try:
-            parse(str(candidate["expression"]))
-        except (DSLParseError, FactorComplexityError) as exc:
-            failures[position] = f"{type(exc).__name__}: {exc}"
-            continue
-        positions.append(position)
-        admissible.append(candidate)
-    return positions, admissible, failures
+    """兼容薄包装：委托 ``factors.panel.load_panel_window``（准入深度口径单一来源）。"""
+    return load_panel_window(snapshot_db_path, as_of=as_of)
 
 
 def run_factor_proposal_monthly(
@@ -309,32 +230,23 @@ def run_factor_proposal_monthly(
         }
         for item in batch.proposals
     ]
-    positions, admissible, preflight_failures = _preflight(candidates)
-    # 同批一次过闸（闸③ BH-FDR 口径 = 同批次候选；逐条预检已隔离单条异常）
-    results = (
-        admit_candidates(
-            admissible, panel, seed=seed, db_path=db_path, ledger_source="monthly_broad"
-        )
-        if admissible
-        else []
+    broad_admission = admit_batch(
+        candidates, panel, seed=seed, db_path=db_path, ledger_source="monthly_broad"
     )
-
     outcomes: dict[int, dict[str, Any]] = {
         position: {"expression": candidates[position]["expression"], "gate": None, "reason": error}
-        for position, error in preflight_failures.items()
+        for position, error in broad_admission.failures.items()
     }
-    admitted = 0
-    rejected = 0
-    for position, candidate, result in zip(positions, admissible, results, strict=True):
-        if result.factor_id is not None:
-            admitted += 1
-            continue
-        rejected += 1
-        outcomes[position] = {
-            "expression": candidate["expression"],
-            "gate": result.rejected_gate,
-            "reason": _rejection_reason(result),
-        }
+    for position in broad_admission.positions:
+        outcome = broad_admission.outcomes[position]
+        if outcome is not None and not outcome["admitted"]:
+            outcomes[position] = {
+                "expression": candidates[position]["expression"],
+                "gate": outcome["gate"],
+                "reason": outcome["reason"],
+            }
+    admitted = broad_admission.admitted
+    rejected = broad_admission.rejected
     # ② 深度改进批（双模型分工）：拒收原因分布（本批 + 近期运行历史）+ 衰减复盘
     # → deep 档位路由；候选同样逐条经五道闸（与广度批同口径，批次各自成族）
     feedback = _recent_rejection_feedback(
@@ -357,13 +269,8 @@ def run_factor_proposal_monthly(
         }
         for item in deep_batch.proposals
     ]
-    deep_positions, deep_admissible, deep_failures = _preflight(deep_candidates)
-    deep_results = (
-        admit_candidates(
-            deep_admissible, panel, seed=seed, db_path=db_path, ledger_source="monthly_deep"
-        )
-        if deep_admissible
-        else []
+    deep_admission = admit_batch(
+        deep_candidates, panel, seed=seed, db_path=db_path, ledger_source="monthly_deep"
     )
     deep_outcomes: dict[int, dict[str, Any]] = {
         position: {
@@ -371,21 +278,18 @@ def run_factor_proposal_monthly(
             "gate": None,
             "reason": error,
         }
-        for position, error in deep_failures.items()
+        for position, error in deep_admission.failures.items()
     }
-    deep_admitted = 0
-    for position, candidate, result in zip(
-        deep_positions, deep_admissible, deep_results, strict=True
-    ):
-        if result.factor_id is not None:
-            deep_admitted += 1
-            continue
-        deep_outcomes[position] = {
-            "expression": candidate["expression"],
-            "gate": result.rejected_gate,
-            "reason": _rejection_reason(result),
-        }
-    deep_rejected = len(deep_admissible) - deep_admitted
+    for position in deep_admission.positions:
+        outcome = deep_admission.outcomes[position]
+        if outcome is not None and not outcome["admitted"]:
+            deep_outcomes[position] = {
+                "expression": deep_candidates[position]["expression"],
+                "gate": outcome["gate"],
+                "reason": outcome["reason"],
+            }
+    deep_admitted = deep_admission.admitted
+    deep_rejected = deep_admission.rejected
     # ③ 入库后业绩复核（add-factor-post-admission-review）：active 且入库后 IC 样本
     # 充足的因子在入库后全样本上重验水位 + 账本全局 BH 反事实；命中 → degraded。
     review = run_post_admission_review(db_path=db_path)
@@ -393,7 +297,7 @@ def run_factor_proposal_monthly(
         "proposed": len(candidates) + len(deep_candidates),
         "admitted": admitted + deep_admitted,
         "rejected": rejected + deep_rejected,
-        "errors": len(preflight_failures) + len(deep_failures),
+        "errors": broad_admission.errors + deep_admission.errors,
         "rejections": [
             *(outcomes[position] for position in sorted(outcomes)),
             *(deep_outcomes[position] for position in sorted(deep_outcomes)),
@@ -402,7 +306,7 @@ def run_factor_proposal_monthly(
             "proposed": len(deep_candidates),
             "admitted": deep_admitted,
             "rejected": deep_rejected,
-            "errors": len(deep_failures),
+            "errors": deep_admission.errors,
         },
         "review": review,
     }

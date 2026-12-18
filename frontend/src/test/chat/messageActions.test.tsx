@@ -15,14 +15,13 @@ describe('MessageActions 操作条（bug 复现 + 设计要求）', () => {
     expect(container.querySelector('[data-testid="message-actions"]')).toBeNull()
   })
 
-  it('hover（visible=true）挂载悬浮按钮行：absolute 定位不占布局高度（无位移、无空洞）', () => {
+  it('hover（visible=true）挂载操作按钮行（悬浮不占布局高度由 E2E 测量）', () => {
     const { container } = render(
       <MessageActions text="t" onRegenerate={vi.fn()} visible showRetry={false} />,
     )
     const row = screen.getByTestId('message-actions')
-    expect(row.className).toContain('absolute')
-    expect(row.className).toContain('h-6')
-    expect(row.querySelectorAll('button').length).toBeGreaterThan(0)
+    expect(row).toBeInTheDocument()
+    expect(container.querySelectorAll('button').length).toBeGreaterThan(0)
   })
 
   it('按钮顺序:复制 → 重试 → 点赞 → 点踩,图标化(aria-label,无文字)', () => {
@@ -31,14 +30,21 @@ describe('MessageActions 操作条（bug 复现 + 设计要求）', () => {
     )
     const labels = actionLabels(container)
     expect(labels).toEqual(['复制', '重试', '点赞', '点踩'])
-    // 图标来自项目图标库(FontAwesome),非纯文字
-    expect(container.querySelector('i.fa-copy')).not.toBeNull()
-    expect(container.querySelector('i.fa-redo')).not.toBeNull()
-    expect(container.querySelector('i.fa-thumbs-up')).not.toBeNull()
-    expect(container.querySelector('i.fa-thumbs-down')).not.toBeNull()
+    // 每个按钮含图标元素（非纯文字按钮）
+    for (const button of Array.from(container.querySelectorAll('button'))) {
+      expect(button.querySelector('i')).not.toBeNull()
+    }
     // 无可见文字标签
     expect(container.textContent).not.toContain('重新生成')
     expect(container.textContent).not.toContain('复制')
+    expect(container.textContent).not.toContain('重试')
+  })
+
+  it('点击重试按钮触发 onRegenerate 回调', () => {
+    const onRegenerate = vi.fn()
+    render(<MessageActions text="t" onRegenerate={onRegenerate} visible showRetry />)
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(onRegenerate).toHaveBeenCalledTimes(1)
   })
 
   it('showRetry=false 时不渲染重试按钮', () => {

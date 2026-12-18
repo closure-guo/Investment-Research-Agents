@@ -149,6 +149,7 @@ def test_hallucination_live_report(live_env: bool):
     out = Path("reports") / f"hallucination-report-{datetime.now():%Y%m%d}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_report(result), encoding="utf-8")
+    assert out.exists() and out.stat().st_size > 0, "幻觉报告应当已写出且非空"
     print(
         f"[HALLUCINATION] {stock_code} claims {len(result.claims)}"
         f"（可验证 {result.countable}/不可验证 {result.unverifiable}）"

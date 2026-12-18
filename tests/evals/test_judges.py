@@ -43,9 +43,13 @@ class TestRubricContract:
             assert "置信" in rubric, f"{dim} rubric 缺 confidence 语义说明（依据不充分须降低）"
 
     def test_run_judge_returns_confidence(self):
-        result = run_judge("report_relevance", {"query": "q", "report": "r"})
-        assert "confidence" in result, "run_judge 返回缺 confidence"
-        assert result["confidence"] is None or 0 <= result["confidence"] <= 1
+        with patch(_GATEWAY) as mock_llm:
+            mock_llm.return_value = _mock_completion(
+                '{"score": 4, "reason": "ok", "confidence": 0.8}'
+            )
+            result = run_judge("report_relevance", {"query": "q", "report": "r"})
+        assert result["score"] == 4
+        assert result["confidence"] == 0.8
 
     def test_run_judge_tolerates_missing_confidence(self):
         """旧格式（无 confidence）容错：score 正常解析，confidence 为 None。"""

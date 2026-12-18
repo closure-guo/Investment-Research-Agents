@@ -431,28 +431,13 @@ _pipeline_executor = concurrent.futures.ThreadPoolExecutor(
 def _persist_agent_usage(session_id: str | None, agent: object) -> None:
     """把 ReAct Agent 本次运行累计的 provider usage 落库到会话（quick/chat 路径）。
 
-    quick 模式经 AG-UI 通道，LLM 调用不经过管线节点，``usage_collector``
-    收不到；Agent 在 ``_record_usage`` 里累计，收尾时由调用方写库。
-    ``usage_calls == 0``（stub / provider 未返回）时不写，避免「0 已记账」假象。
-    旁路：落库失败只记 WARNING，不阻断会话收尾。
+    quick 模式经 AG-UI 通道，LLM 调用不经过管线节点，``usage_scope`` 收不到；
+    Agent 在 ``UsageMeter`` 中累计，收尾时经公共 ``flush_session_usage`` 写库
+    （``calls == 0`` 不写，失败只 WARN 不阻断会话收尾）。
     """
-    if not session_id:
-        return
-    calls = int(getattr(agent, "usage_calls", 0) or 0)
-    if calls == 0:
-        return
-    from finance_agent import session_store as _session_store
+    from finance_agent.usage_accounting import flush_session_usage
 
-    try:
-        _session_store.update_session_usage(
-            session_id,
-            prompt=int(getattr(agent, "usage_prompt_tokens", 0) or 0),
-            completion=int(getattr(agent, "usage_completion_tokens", 0) or 0),
-            total=int(getattr(agent, "usage_total_tokens", 0) or 0),
-            context_peak=int(getattr(agent, "usage_max_prompt_tokens", 0) or 0),
-        )
-    except Exception:  # noqa: BLE001 -- 旁路铁律：记账失败不得影响会话收尾
-        logger.warning("Agent 用量落库失败(不阻断): session=%s", session_id, exc_info=True)
+    flush_session_usage(session_id, agent)
 
 
 def _persist_decision_from_tool(
@@ -647,12 +632,13 @@ def _make_run_deep_analysis(
         )
         from finance_agent.harness import ActionType, StreamEvent, ToolResult
         from finance_agent.pipeline_runner import (
-            PIPELINE_TIMEOUT_DEFAULT_SECONDS,
             _current_node,
             _progress,
             apply_node_event,
             build_layer_tree,
+            resolve_pipeline_timeout,
         )
+        from finance_agent.sessions import lifecycle as _lifecycle
         from finance_agent.stream_registry import registry
         from finance_agent.timeline_builder import (
             NodeTimelineAccumulator,
@@ -665,9 +651,7 @@ def _make_run_deep_analysis(
         _track_snapshot = bool(session_id)
         # 管线全局超时（环境变量可配置，默认 2400s = 40 分钟；
         # raise-pipeline-timeout-default delta：600s 与 LLM 端点耗时方差不匹配）
-        pipeline_timeout = float(
-            os.environ.get("PIPELINE_TIMEOUT_SECONDS", str(PIPELINE_TIMEOUT_DEFAULT_SECONDS))
-        )
+        pipeline_timeout = resolve_pipeline_timeout()
         # 停滞看门狗阈值（update-pipeline-stall-watchdog）：调用期读 env（E2E 注入纪律）
         stall_timeout = pipeline_watchdog.stall_timeout_seconds()
         _tree: list[dict] = build_layer_tree() if _track_snapshot else []
@@ -733,7 +717,7 @@ def _make_run_deep_analysis(
         if _track_snapshot:
             # _track_snapshot = bool(session_id)，类型收窄供 mypy
             assert session_id is not None  # noqa: S101
-            _session_store.update_session_status(session_id, "running")
+            _lifecycle.mark_running(session_id)
             # 持久化管线触发锚点：ReAct 路径下锚点 = chat_history 中
             # 最后一条 user 消息索引 + 1，供前端历史重建定位报告插入位置
             _session_store.set_pipeline_anchor(session_id)
@@ -759,7 +743,7 @@ def _make_run_deep_analysis(
             # usage_collector 基于 contextvar：必须在真正执行 LLM 调用的本线程内
             # 激活，async 调用方的 with 不会传播进 executor 线程（design D2）。
             from finance_agent.nodes._llm_utils import usage_collector
-            from finance_agent.usage_accounting import persist_session_usage
+            from finance_agent.usage_accounting import flush_session_usage
 
             gen = _stream_graph(initial_state, session_id=session_id)
             with usage_collector() as _usage_acc:
@@ -774,7 +758,7 @@ def _make_run_deep_analysis(
                     with contextlib.suppress(BaseException):
                         gen.close()  # GeneratorExit 传播关闭底层 graph.stream，阻断后续节点
                     # 记账规则（calls==0 不写库）与 api 快路径共用同一实现
-                    persist_session_usage(session_id, _usage_acc)
+                    flush_session_usage(session_id, _usage_acc)
                     # 先置位图完成信号再投哨兵：保证消费者看到 graph_done 后哨兵
                     # 必然到达（排空 get() 无需超时的正确性前提）。注意 graph_done
                     # 只证明生产者发完流——chunk_queue 中可能仍缓冲未消费 chunk
@@ -1095,9 +1079,7 @@ def _make_run_deep_analysis(
                 # "管线执行超时"），机器可读标志 pipeline_stalled 供摘要 LLM 区分。
                 graph_cancel.set()
                 if _track_snapshot and session_id:
-                    _session_store.update_session_status(
-                        session_id, "failed", failure_reason=str(_stall_exc)
-                    )
+                    _lifecycle.mark_failed(session_id, failure_reason=str(_stall_exc))
                 await _put_event(
                     StreamEvent.progress(
                         content=f"分析失败：{_stall_exc}",
@@ -1125,9 +1107,8 @@ def _make_run_deep_analysis(
                 # 管线全局超时：置 failed + failure_reason，并协作式终止生产端线程
                 graph_cancel.set()
                 if _track_snapshot:
-                    _session_store.update_session_status(
-                        session_id or "", "failed", failure_reason="管线执行超时"
-                    )
+                    assert session_id is not None  # noqa: S101
+                    _lifecycle.mark_failed(session_id, failure_reason="管线执行超时")
                 await _put_event(
                     StreamEvent.progress(
                         content="分析失败：管线执行超时",
@@ -1161,10 +1142,10 @@ def _make_run_deep_analysis(
                 graph_cancel.set()
                 _failure = failure_reason_text(e, context="深度分析管线/LLM 流")
                 if _track_snapshot:
+                    assert session_id is not None  # noqa: S101
                     await asyncio.to_thread(
-                        _session_store.update_session_status,
-                        session_id or "",
-                        "failed",
+                        _lifecycle.mark_failed,
+                        session_id,
                         failure_reason=_failure,
                     )
                 # 下发错误事件，使 SSE 转发层能感知异常（不 re-raise，仅通知）
@@ -1218,9 +1199,8 @@ def _make_run_deep_analysis(
                         # _track_snapshot = bool(session_id)，类型收窄供 mypy（同工具入口先例）
                         assert session_id is not None  # noqa: S101
                         await asyncio.to_thread(
-                            _session_store.update_session_status,
+                            _lifecycle.mark_failed,
                             session_id,
-                            "failed",
                             failure_reason=reason,
                         )
                     _blocked_note = f"深度分析未产出报告，会话已标记为失败：{reason}"
@@ -1585,11 +1565,11 @@ def _factor_library_payload(
             normalized_symbol, "因子库不存在（未初始化）：无 active 因子"
         )
     try:
-        from finance_agent.factors.monitor import _load_panel, _recent_trade_dates
+        from finance_agent.factors.panel import load_panel, recent_trade_dates
         from finance_agent.factors.tools import query_factor_library as _query_factor_library
 
-        dates = _recent_trade_dates(snapshot_path, as_of=as_of, limit=lookback)
-        panel = _load_panel(snapshot_path, dates=dates)
+        dates = recent_trade_dates(snapshot_path, as_of=as_of, limit=lookback)
+        panel = load_panel(snapshot_path, dates=dates)
         return _query_factor_library(
             normalized_symbol, panel=panel, as_of=as_of, db_path=library_path
         )

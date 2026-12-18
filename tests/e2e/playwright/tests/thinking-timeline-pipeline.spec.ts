@@ -49,10 +49,10 @@ test.describe('管线模式 PipelineCard 按 agent 阶段分组', () => {
     // 多个不同 agent（技术面/Trader/基金经理）各自成为独立分组标题。
     // 若 node 字段丢失（delta 修复前的 bug），所有管线思考归入 nodeTimelines['']，
     // 不会渲染任何 nodeDisplayName 分组标题——本断言正是对该 bug 的回归防护。
-    // 选择器锁定分组标题（div.text-xs.font-semibold），避免与 analyst 卡片的
-    // nameZh（span.text-[10px]，同样含"Trader"等角色名）冲突导致 strict violation。
+    // 选择器锁定分组标题（data-testid），避免与 analyst 卡片的 nameZh 等
+    // 同样含"Trader"等角色名的元素冲突导致 strict violation。
     const groupTitle = (name: string) =>
-      page.locator('div.text-xs.font-semibold', { hasText: new RegExp(`^${name}$`) })
+      page.getByTestId('pipeline-node-group-title').filter({ hasText: new RegExp(`^${name}$`) })
     await Promise.all([
       expect(groupTitle('技术面分析师')).toBeVisible({ timeout: 120_000 }),
       expect(groupTitle('Trader')).toBeVisible({ timeout: 120_000 }),

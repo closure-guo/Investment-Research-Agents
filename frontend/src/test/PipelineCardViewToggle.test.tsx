@@ -50,15 +50,15 @@ function pipelineMsg(tree: LayerNode[]): UIMessage {
 describe('PipelineCard 图/列表视图切换', () => {
   it('默认显示图视图（≥768px 且无偏好）', () => {
     render(<PipelineCard msg={pipelineMsg(buildLayerTree())} />)
-    expect(screen.getByTestId('pipeline-view-toggle')).toBeDefined()
-    expect(screen.getByTestId('pipeline-graph')).toBeDefined()
+    screen.getByTestId('pipeline-view-toggle')
+    screen.getByTestId('pipeline-graph')
     expect(screen.queryByTestId('pipeline-timeline')).toBeNull()
   })
 
   it('点击「列表」切换视图并写 localStorage', () => {
     render(<PipelineCard msg={pipelineMsg(buildLayerTree())} />)
     fireEvent.click(screen.getByTestId('pipeline-view-list'))
-    expect(screen.getByTestId('pipeline-timeline')).toBeDefined()
+    screen.getByTestId('pipeline-timeline')
     expect(screen.queryByTestId('pipeline-graph')).toBeNull()
     expect(localStorage.getItem('fa_pipeline_view')).toBe('list')
   })
@@ -66,7 +66,7 @@ describe('PipelineCard 图/列表视图切换', () => {
   it('预置偏好 list 时直接显示列表', () => {
     localStorage.setItem('fa_pipeline_view', 'list')
     render(<PipelineCard msg={pipelineMsg(buildLayerTree())} />)
-    expect(screen.getByTestId('pipeline-timeline')).toBeDefined()
+    screen.getByTestId('pipeline-timeline')
     expect(screen.queryByTestId('pipeline-graph')).toBeNull()
   })
 
@@ -78,7 +78,7 @@ describe('PipelineCard 图/列表视图切换', () => {
     render(<PipelineCard msg={pipelineMsg(tree)} />)
     fireEvent.click(screen.getByTestId('graph-node-fundamental_analyst'))
     fireEvent.click(screen.getByTestId('graph-details-view'))
-    expect(screen.getByTestId('pipeline-timeline')).toBeDefined()
+    screen.getByTestId('pipeline-timeline')
     expect(localStorage.getItem('fa_pipeline_view')).toBe('list')
     // 目标 layer 展开状态：子节点「基本面」文本可见
     expect(screen.getAllByText('基本面').length).toBeGreaterThan(0)
@@ -88,7 +88,7 @@ describe('PipelineCard 图/列表视图切换', () => {
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(640)
     render(<PipelineCard msg={pipelineMsg(buildLayerTree())} />)
     expect(screen.queryByTestId('pipeline-view-toggle')).toBeNull()
-    expect(screen.getByTestId('pipeline-timeline')).toBeDefined()
+    screen.getByTestId('pipeline-timeline')
     vi.restoreAllMocks()
   })
 })

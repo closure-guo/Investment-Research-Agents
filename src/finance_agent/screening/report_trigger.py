@@ -10,16 +10,24 @@ import json
 import logging
 import os
 import re
-import sqlite3
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any, cast
 
 from finance_agent.data import research_reports_store as rr_store
+from finance_agent.screening.dispatch import (
+    DispatchCandidate,
+    ReportDispatchLedger,
+    dispatch_candidate,
+    get_report_analysis_run,
+    init_report_analysis_runs,
+    open_screening_db,
+    record_report_analysis_run,
+)
 from finance_agent.screening.freshness import screening_freshness_removals
 from finance_agent.screening.pipeline import latest_successful_pool
-from finance_agent.screening.pool_analysis import create_analysis_session, init_pool_analysis_runs
+from finance_agent.screening.pool_analysis import init_pool_analysis_runs
 
 logger = logging.getLogger("finance_agent.screening.report_trigger")
 
@@ -37,27 +45,6 @@ _STATUS_SKIP = (
     "freshness",
 )
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS report_analysis_runs (
-  doc_key    TEXT NOT NULL,
-  symbol     TEXT NOT NULL,
-  session_id TEXT,
-  status     TEXT NOT NULL,
-  reason     TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (doc_key, symbol)
-)
-"""
-
-
-def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
-
-
-def _screening_path(path: str | Path | None) -> Path:
-    return Path(path) if path else Path(os.getenv("SCREENING_DB_PATH", "data/screening.db"))
-
 
 def _research_path(path: str | Path | None) -> Path:
     return (
@@ -67,19 +54,8 @@ def _research_path(path: str | Path | None) -> Path:
     )
 
 
-def _connect(path: Path) -> sqlite3.Connection:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=15.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=15000")
-    return conn
-
-
 def init_db(db_path: str | Path | None = None) -> None:
-    with _connect(_screening_path(db_path)) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")  # 连接纪律：journal 只在 init 设置（#515）
-        conn.execute(_SCHEMA)
-        conn.commit()
+    init_report_analysis_runs(db_path)
 
 
 def record_run(
@@ -91,39 +67,11 @@ def record_run(
     *,
     db_path: str | Path | None = None,
 ) -> None:
-    init_db(db_path)
-    now = _now()
-    conn = _connect(_screening_path(db_path))
-    try:
-        conn.execute(
-            """
-            INSERT INTO report_analysis_runs (
-              doc_key, symbol, session_id, status, reason, created_at, updated_at
-            ) VALUES (?,?,?,?,?,?,?)
-            ON CONFLICT(doc_key, symbol) DO UPDATE SET
-              session_id=COALESCE(excluded.session_id, report_analysis_runs.session_id),
-              status=excluded.status,
-              reason=excluded.reason,
-              updated_at=excluded.updated_at
-            """,
-            (doc_key, symbol, session_id, status, reason, now, now),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    record_report_analysis_run(doc_key, symbol, session_id, status, reason, db_path=db_path)
 
 
 def get_run(doc_key: str, symbol: str, *, db_path: str | Path | None = None) -> dict | None:
-    init_db(db_path)
-    conn = _connect(_screening_path(db_path))
-    try:
-        row = conn.execute(
-            "SELECT * FROM report_analysis_runs WHERE doc_key=? AND symbol=?",
-            (doc_key, symbol),
-        ).fetchone()
-    finally:
-        conn.close()
-    return dict(row) if row else None
+    return get_report_analysis_run(doc_key, symbol, db_path=db_path)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -192,7 +140,7 @@ def _today_used(day: str, screening_db_path: str | Path | None) -> int:
     # 旧库缺列时 ``AND pool='main'`` 裸 SQL 是 OperationalError（端点 500）,
     # 且迁移后存量行默认 pool='main',日预算才不会漏计主档行。
     init_pool_analysis_runs(screening_db_path)
-    conn = _connect(_screening_path(screening_db_path))
+    conn = open_screening_db(screening_db_path)
     try:
         report_rows = conn.execute(
             "SELECT COUNT(*) FROM report_analysis_runs WHERE substr(created_at, 1, 10)=?",
@@ -214,7 +162,7 @@ def _today_used(day: str, screening_db_path: str | Path | None) -> int:
 
 
 def _already_today(sym: str, day: str, doc_key: str, screening_db_path: str | Path | None) -> bool:
-    conn = _connect(_screening_path(screening_db_path))
+    conn = open_screening_db(screening_db_path)
     try:
         row = conn.execute(
             "SELECT 1 FROM report_analysis_runs"
@@ -356,6 +304,7 @@ def prepare_report_analysis_batch(
     removed_symbols = {str(item.get("symbol") or "") for item in removals}
     result["removed"] = removals
 
+    ledger = ReportDispatchLedger(screening_db_path=screening_db_path)
     for row in rows:
         doc_key = str(row.get("doc_key") or "")
         codes = _parse_stocks(row.get("stocks_json"))
@@ -382,15 +331,19 @@ def prepare_report_analysis_batch(
             if per_doc >= limit_symbols:
                 skipped["per_report_cap"] += 1
                 continue
-            existing = get_run(doc_key, symbol, db_path=screening_db_path)
-            if existing is not None and existing.get("status") != "dispatch_failed":
+            candidate = DispatchCandidate(
+                symbol=symbol,
+                display_name=f"{symbol} 研报触发分析",
+                source="report_trigger",
+                doc_key=doc_key,
+            )
+            existing = ledger.lookup(candidate)
+            if not ledger.allows_dispatch(existing):
                 skipped["duplicate"] += 1
                 continue
             # dispatch_failed 重派一律创建全新会话：终态会话不被快路径重置为 running，
-            # 复用入队即被队列终态轮询判死（issue #546）；旧会话保留作审计，下方
-            # record_run 的 upsert 把触发行 session_id 更新为新会话并回写 queued
-            # （顺带修复旧复用路径成功派发后不回写、行被无限重派的缺陷）。
-            session_id = ""
+            # 复用入队即被队列终态轮询判死（issue #546）；旧会话保留作审计，派发
+            # primitive 的 upsert 把触发行 session_id 更新为新会话并回写 queued。
             if _already_today(symbol, day, doc_key, screening_db_path):
                 skipped["already_analyzed_today"] += 1
                 continue
@@ -401,42 +354,14 @@ def prepare_report_analysis_batch(
                 result["would_trigger"].append({"doc_key": doc_key, "symbol": symbol})
                 per_doc += 1
                 continue
-            if not session_id:
-                try:
-                    session_id = create_analysis_session(
-                        symbol,
-                        display_name=f"{symbol} 研报触发分析",
-                        source="report_trigger",
-                    )
-                except Exception as exc:  # noqa: BLE001 - 单标的失败不阻断整批
-                    logger.exception("研报触发建会话失败 %s", symbol)
-                    record_run(
-                        doc_key,
-                        symbol,
-                        "",
-                        "session_failed",
-                        str(exc),
-                        db_path=screening_db_path,
-                    )
-                    result["failed"] += 1
-                    continue
-                record_run(
-                    doc_key,
-                    symbol,
-                    session_id,
-                    "queued",
-                    None,
-                    db_path=screening_db_path,
-                )
-            if enqueue is None or not enqueue(symbol, session_id):
-                record_run(
-                    doc_key,
-                    symbol,
-                    session_id,
-                    "dispatch_failed",
-                    "enqueue unavailable",
-                    db_path=screening_db_path,
-                )
+            outcome = dispatch_candidate(candidate, ledger, enqueue=enqueue)
+            if outcome.outcome == "skipped":
+                skipped["duplicate"] += 1
+                continue
+            if outcome.outcome == "session_failed":
+                result["failed"] += 1
+                continue
+            if outcome.outcome == "dispatch_failed":
                 result["triggered"] += 1
                 result["failed"] += 1
                 continue

@@ -98,6 +98,8 @@ function microcapBody(overrides: Partial<ScreeningPoolResponse> = {}): Screening
 function mockFetch(
   opts: {
     pool?: ScreeningPoolResponse[]
+    /** 分析触发后的 pool 响应闸：Promise 未 resolve 前轮询响应不返回（测轮询时序用） */
+    poolGateAfterAnalyze?: Promise<void>
     microPool?: ScreeningPoolResponse[]
     analyze?: unknown
     analyzeStatus?: number
@@ -115,6 +117,7 @@ function mockFetch(
   const microPoolBodies = opts.microPool ?? []
   let poolCalls = 0
   let microCalls = 0
+  let analyzeCalled = false
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString()
     if (url.startsWith('/api/screening/pool') && (!init || !init.method || init.method === 'GET')) {
@@ -125,9 +128,11 @@ function mockFetch(
       }
       const body = poolBodies[Math.min(poolCalls, poolBodies.length - 1)]
       poolCalls += 1
-      return respond(body)
+      const gate = analyzeCalled ? opts.poolGateAfterAnalyze : undefined
+      return gate ? gate.then(() => respond(body)) : respond(body)
     }
     if (url === '/api/screening/analyze') {
+      analyzeCalled = true
       return respond(opts.analyze ?? { started: [], queued: [], removed: [] }, opts.analyzeStatus ?? 200)
     }
     if (url.startsWith('/api/screening/forward-scorecard')) {
@@ -152,6 +157,9 @@ function mockFetch(
       )
     }
     if (url === '/api/sessions') return respond({ sessions: [] })
+    // 选股页内嵌卡片的真实最小载荷：缺省 {} 会让温度计/事件观察进入错误态
+    if (url.startsWith('/api/events/watchlist')) return respond({ items: [] })
+    if (url === '/api/regime') return respond({ available: false, reason: 'missing' })
     if (url === '/api/snapshot/status') {
       return respond({ latest_date: null, stale: false, message: null, last_error: null, last_error_date: null })
     }
@@ -200,9 +208,9 @@ describe('降级模式披露（add-screening-empty-library-fallback）', () => {
     expect(banner.textContent).toContain('非因子信号')
 
     const table = await screen.findByTestId('screening-pool-table')
-    expect(within(table).getByText('近 20 日日均成交额（亿元）')).toBeTruthy()
+    within(table).getByText('近 20 日日均成交额（亿元）')
     expect(within(table).queryByText('综合分')).toBeNull()
-    expect(within(screen.getByTestId('screening-row-600519')).getByText('1.02')).toBeTruthy()
+    within(screen.getByTestId('screening-row-600519')).getByText('1.02')
   })
 
   it('factor 批次 → 无降级横幅（回归钉死）', async () => {
@@ -211,7 +219,7 @@ describe('降级模式披露（add-screening-empty-library-fallback）', () => {
 
     await screen.findByTestId('screening-pool-table')
     expect(screen.queryByTestId('screening-fallback-banner')).toBeNull()
-    expect(screen.getByText('综合分')).toBeTruthy()
+    screen.getByText('综合分')
   })
 })
 
@@ -231,19 +239,19 @@ describe('选股页（add-screening-pipeline T4）', () => {
     render(<ScreeningPage onBack={() => {}} />)
 
     const table = await screen.findByTestId('screening-pool-table')
-    expect(within(table).getByText('标的')).toBeTruthy()
-    expect(within(table).getByText('股票名称')).toBeTruthy()
-    expect(within(table).getByText('综合分')).toBeTruthy()
-    expect(within(table).getByText('连续在榜天数')).toBeTruthy()
-    expect(within(table).getByText('L3 判定')).toBeTruthy()
-    expect(within(table).getByText('批次日期')).toBeTruthy()
+    within(table).getByText('标的')
+    within(table).getByText('股票名称')
+    within(table).getByText('综合分')
+    within(table).getByText('连续在榜天数')
+    within(table).getByText('L3 判定')
+    within(table).getByText('批次日期')
 
     const row = within(screen.getByTestId('screening-row-600519'))
-    expect(row.getByText('600519')).toBeTruthy()
-    expect(row.getByText('1.823')).toBeTruthy()
-    expect(row.getByText('5')).toBeTruthy()
-    expect(row.getByText('无重大风险事件')).toBeTruthy()
-    expect(row.getByText(BATCH_DATE)).toBeTruthy() // 批次日期列
+    row.getByText('600519')
+    row.getByText('1.823')
+    row.getByText('5')
+    row.getByText('无重大风险事件')
+    row.getByText(BATCH_DATE) // 批次日期列
   })
 
   it('股票名称列：有名称展示名称，缺名（null/空串）退化 —（add-pool-stock-name-display）', async () => {
@@ -252,14 +260,10 @@ describe('选股页（add-screening-pipeline T4）', () => {
 
     await screen.findByTestId('screening-pool-table')
     // 名称列与代码列并存（名称不替代代码）
-    expect(within(screen.getByTestId('screening-row-600519')).getByText('600519')).toBeTruthy()
-    expect(
-      within(screen.getByTestId('screening-stock-name-600519')).getByText('贵州茅台')
-    ).toBeTruthy()
+    within(screen.getByTestId('screening-row-600519')).getByText('600519')
+    within(screen.getByTestId('screening-stock-name-600519')).getByText('贵州茅台')
     // null → —
-    expect(
-      within(screen.getByTestId('screening-stock-name-000001')).getByText('—')
-    ).toBeTruthy()
+    within(screen.getByTestId('screening-stock-name-000001')).getByText('—')
   })
 
   it('hover 综合分 → 浮层按 |contribution| 降序展示 factor_contribs', async () => {
@@ -321,12 +325,18 @@ describe('选股页（add-screening-pipeline T4）', () => {
     mockFetch({ pool: [poolBody({ batch_date: null, batch_status: null, pool: [] })] })
     render(<ScreeningPage onBack={() => {}} />)
 
-    expect(await screen.findByTestId('screening-empty')).toBeTruthy()
+    await screen.findByTestId('screening-empty')
     expect(screen.queryByTestId('screening-pool-table')).toBeNull()
     expect((screen.getByTestId('screening-analyze-btn') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('点击批量分析 → POST + 排队徽标 + 移除原因展示，并按轮询刷新徽标', async () => {
+    // 轮询响应由测试闸门控制：先冻结在「分析后立即渲染的徽标」，再放行轮询验证刷新。
+    // （若不放行，20ms 轮询可能抢在 findByTestId 断言前返回，造成偶发竞态）
+    let releasePoll!: () => void
+    const pollGate = new Promise<void>((resolve) => {
+      releasePoll = resolve
+    })
     const fetchMock = mockFetch({
       pool: [
         poolBody(), // 首屏
@@ -337,6 +347,7 @@ describe('选股页（add-screening-pipeline T4）', () => {
           ],
         }),
       ],
+      poolGateAfterAnalyze: pollGate,
       analyze: {
         started: [queueEntry('000001', 'running')],
         queued: [queueEntry('600519', 'queued')],
@@ -360,9 +371,10 @@ describe('选股页（add-screening-pipeline T4）', () => {
     expect(removed.textContent).toContain('300750')
     expect(removed.textContent).toContain('SUSPENDED')
 
-    // 2s 轮询刷新（注入 20ms）：600519 终态后徽标消失，运行中保留
+    // 放行轮询响应：600519 终态后徽标消失，运行中保留
+    releasePoll()
     await waitFor(() => expect(screen.queryByTestId('screening-queue-badge-600519')).toBeNull())
-    expect(screen.getByTestId('screening-queue-badge-000001')).toBeTruthy()
+    expect(screen.getByTestId('screening-queue-badge-000001').textContent).toContain('分析中')
   })
 
   it('直达 /screening 渲染选股页（刷新保持路由语义）', async () => {
@@ -370,8 +382,8 @@ describe('选股页（add-screening-pipeline T4）', () => {
     window.history.pushState({}, '', '/screening')
     render(<App />)
 
-    expect(await screen.findByTestId('screening-page')).toBeTruthy()
-    expect(await screen.findByTestId('screening-pool-table')).toBeTruthy()
+    await screen.findByTestId('screening-page')
+    await screen.findByTestId('screening-pool-table')
   })
 
   it('侧边栏入口点击进入 /screening', async () => {
@@ -382,7 +394,7 @@ describe('选股页（add-screening-pipeline T4）', () => {
     const entry = await screen.findByTestId('sidebar-screening')
     fireEvent.click(entry)
 
-    expect(await screen.findByTestId('screening-page')).toBeTruthy()
+    await screen.findByTestId('screening-page')
     expect(window.location.pathname).toBe('/screening')
   })
 })

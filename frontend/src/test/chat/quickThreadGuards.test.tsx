@@ -9,7 +9,7 @@ import type { SessionDetail, SessionMeta } from '../../types'
 //   1. 流式中切换会话 → HttpAgent.abortRun() 被调（fetch signal aborted）→
 //      切回走 rebuildSession 快照渲染，消息不重复不错位
 //   2. 历史恢复：旧消息由 MessageItem 呈现（stream-output），新 run 进 Thread
-//   3. 409 busy 语义在 runtime onError 等价呈现（showWarning toast）
+//   3. HTTP 错误（真实可达的 422/404，quick 通道无 409）经 runtime onError 呈现为 showWarning toast
 
 function chatSession(id: string, displayName: string, chatHistory: Array<{ role: string; content: string; ts?: string }>): { meta: SessionMeta; detail: SessionDetail } {
   return {
@@ -44,15 +44,16 @@ function chatSession(id: string, displayName: string, chatHistory: Array<{ role:
 
 interface AguiRequest { signal: AbortSignal | null | undefined }
 
-/** POST /api/agui/quick 的可编排 mock：模式 'hold'（挂起流）/ 'events'（下发后关闭）/ '409' */
-function makeAguiHandler(mode: 'hold' | 'events' | '409', events: object[] = []) {
+/** POST /api/agui/quick 的可编排 mock：模式 'hold'（挂起流）/ 'events'（下发后关闭）/ '422' */
+function makeAguiHandler(mode: 'hold' | 'events' | '422', events: object[] = []) {
   const requests: AguiRequest[] = []
   let release: (() => void) | undefined
   const gate = mode === 'hold' ? new Promise<void>((r) => { release = r }) : undefined
   const handler = async (init?: RequestInit): Promise<Response> => {
     requests.push({ signal: init?.signal })
-    if (mode === '409') {
-      return new Response(JSON.stringify({ detail: 'session_busy' }), { status: 409 })
+    if (mode === '422') {
+      // 真实可达错误：POST /api/agui/quick 缺 user message → FastAPI 422
+      return new Response(JSON.stringify({ detail: 'messages must contain a user message' }), { status: 422 })
     }
     const enc = new TextEncoder()
     const stream = new ReadableStream<Uint8Array>({
@@ -212,9 +213,9 @@ describe('QuickThread 切换守卫与历史恢复（Task 3b）', () => {
     expect(screen.getAllByText('历史回答')).toHaveLength(1)
   })
 
-  it('App 级：HTTP 409 经 runtime onError 等价呈现为警告提示', async () => {
+  it('App 级：HTTP 422 经 runtime onError 等价呈现为警告提示', async () => {
     const s1 = chatSession('s1', '会话一', [])
-    const agui = makeAguiHandler('409')
+    const agui = makeAguiHandler('422')
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString()
       if (url === '/api/sessions' && (!init || !init.method)) {
@@ -239,7 +240,7 @@ describe('QuickThread 切换守卫与历史恢复（Task 3b）', () => {
 
     // onError → showWarning toast（top fixed 提示，3s 自动消失）
     await waitFor(() => {
-      expect(screen.getByText(/HTTP 409/)).toBeInTheDocument()
+      expect(screen.getByText(/HTTP 422/)).toBeInTheDocument()
     })
   })
 

@@ -36,9 +36,7 @@ from typing import Any, Protocol
 from finance_agent.factors import qlib_translate
 from finance_agent.factors.eval_engine import MarketPanel
 from finance_agent.factors.external import run_factor_external_import
-from finance_agent.factors.monthly import (  # noqa: PLC2701 - 面板构造口径单一来源（external 同先例）
-    _panel_from_snapshot,
-)
+from finance_agent.factors.panel import load_panel_window as _panel_from_snapshot
 from finance_agent.llm.contracts import extract_json
 from finance_agent.llm.errors import OutputTruncatedError
 from finance_agent.llm.gateway import complete_text

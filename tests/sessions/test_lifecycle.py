@@ -97,6 +97,26 @@ class TestBeginAnalysis:
         event = fake.calls[-1][2]["event"]
         assert event["session_id"] == sid and event.get("timestamp")
 
+    def test_source_written_when_provided(self, fake):
+        """入口差异 source 作为参数写入 session_created 事件（保事件形状）。"""
+        lifecycle.begin_analysis(
+            display_name="600029.SH 选股分析",
+            user_message="对 600029 进行深度分析",
+            stock_code="600029.SH",
+            source="auto_pool",
+        )
+        event = fake.calls[-1][2]["event"]
+        assert event["type"] == "session_created"
+        assert event["source"] == "auto_pool"
+
+    def test_source_omitted_when_not_provided(self, fake):
+        lifecycle.begin_analysis(
+            display_name="600029.SH 选股分析",
+            user_message="对 600029 进行深度分析",
+        )
+        event = fake.calls[-1][2]["event"]
+        assert "source" not in event
+
 
 class TestMarkFamily:
     def test_mark_running(self, fake):

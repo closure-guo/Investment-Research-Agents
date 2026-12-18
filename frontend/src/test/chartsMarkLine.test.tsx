@@ -21,10 +21,10 @@ const baseData: ChartData = {
   stock_code: '600519',
   stock_name: '贵州茅台',
   annual: [
-    { year: '2021', revenue: 1, profit: 1, roe: 30 },
-    { year: '2022', revenue: 1, profit: 1, roe: 28 },
-    { year: '2023', revenue: 1, profit: 1, roe: 31 },
-  ] as never,
+    { year: '2021', revenue: 1, net_profit: 1, gross_margin: null, net_margin: null, roe: 30, roa: null, ocf: null, total_assets: null, equity: null, debt_ratio: null, contract_liab: null, cip: null },
+    { year: '2022', revenue: 1, net_profit: 1, gross_margin: null, net_margin: null, roe: 28, roa: null, ocf: null, total_assets: null, equity: null, debt_ratio: null, contract_liab: null, cip: null },
+    { year: '2023', revenue: 1, net_profit: 1, gross_margin: null, net_margin: null, roe: 31, roa: null, ocf: null, total_assets: null, equity: null, debt_ratio: null, contract_liab: null, cip: null },
+  ],
   growth: { years: [], revenue_growth: [], profit_growth: [] },
   price: {
     daily: Array.from({ length: 12 }, (_, i) => ({

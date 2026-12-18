@@ -1,8 +1,9 @@
 // DataMonitorPane 数据监控分区（add-agent-settings-center Task 11）
 // 挂载拉取 GET /api/data-source/status，展示命中/未命中/失败计数卡 + 数据新鲜度列表（含已过期标记）；
 // 沿用 CachePane 的 loading/ready/error 状态机（full 加载 + 错误态重试）。
-import { useCallback, useEffect, useState } from 'react'
 import { Button } from '../../../components/ui/button'
+import { useResource } from '../../../hooks/useResource'
+import { apiGet } from '../../../lib/api'
 
 interface MonitorSnapshot {
   hits: number
@@ -55,25 +56,11 @@ function SummaryCard({ label, value }: { label: string; value: string }) {
 }
 
 export function DataMonitorPane() {
-  const [status, setStatus] = useState<DataSourceStatus | null>(null)
-  // 加载状态机：loading 首次加载中 / ready 已就绪 / error 首次加载失败
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading')
-
-  // 拉取数据源状态：mode='full'（初次挂载 / 失败后重试）进入 loading，失败置 error。
-  // 本分区只读、无写操作触发刷新，故仅使用 full 模式。
-  const loadStatus = useCallback(async (mode: 'full' | 'refresh' = 'full') => {
-    if (mode === 'full') setPhase('loading')
-    try {
-      const res = await fetch('/api/data-source/status')
-      if (!res.ok) throw new Error(String(res.status))
-      setStatus((await res.json()) as DataSourceStatus)
-      setPhase('ready')
-    } catch {
-      if (mode === 'full') setPhase('error')
-    }
-  }, [])
-
-  useEffect(() => { void loadStatus() }, [loadStatus])
+  // 加载状态机（loading/ready/error + stale 丢弃 + 重试）由 useResource 统一拥有
+  const { data: status, status: resourceStatus, reload } = useResource<DataSourceStatus>(
+    () => apiGet<DataSourceStatus>('/api/data-source/status'),
+    []
+  )
 
   // 失败总次数：fails 各业务类别失败数求和
   const failCount = status
@@ -81,11 +68,11 @@ export function DataMonitorPane() {
     : 0
 
   // 首次加载失败：错误文案 + 重试（点击重新 full 加载）
-  if (phase === 'error') {
+  if (resourceStatus === 'error') {
     return (
       <div data-testid="data-monitor-pane-error" className="py-6 text-sm space-y-3" style={{ color: 'var(--text-tertiary)' }}>
         <p>数据监控加载失败</p>
-        <Button data-testid="data-monitor-retry" size="sm" variant="outline" onClick={() => void loadStatus('full')}>
+        <Button data-testid="data-monitor-retry" size="sm" variant="outline" onClick={() => reload()}>
           重试
         </Button>
       </div>

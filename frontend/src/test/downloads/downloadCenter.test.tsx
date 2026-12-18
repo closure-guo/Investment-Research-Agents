@@ -70,11 +70,11 @@ describe('下载中心页面（add-download-center Task 2）', () => {
     render(<App />)
     const rows = await screen.findAllByTestId('download-row')
     expect(rows).toHaveLength(2)
-    expect(screen.getByText('茅台分析报告.docx')).toBeTruthy()
-    expect(screen.getByText('1.5 MB')).toBeTruthy()
+    screen.getByText('茅台分析报告.docx')
+    screen.getByText('1.5 MB')
     // 昨日文件显示 YYYY-MM-DD；当日文件显示 HH:mm
-    expect(screen.getByText(yesterdayStr)).toBeTruthy()
-    expect(screen.getByText(`${pad(new Date(files[0].created_at).getHours())}:${pad(new Date(files[0].created_at).getMinutes())}`)).toBeTruthy()
+    screen.getByText(yesterdayStr)
+    screen.getByText(`${pad(new Date(files[0].created_at).getHours())}:${pad(new Date(files[0].created_at).getMinutes())}`)
   })
 
   it('有持久化会话时直达 /downloads 仍保持路由（boot 恢复不抢路由）', async () => {
@@ -119,7 +119,7 @@ describe('下载中心页面（add-download-center Task 2）', () => {
     fireEvent.click(screen.getByText('返回聊天'))
     await waitFor(() => expect(window.location.pathname).toBe('/'))
     // 回到会话页（空态首屏）
-    expect(await screen.findByText('今天想研究什么？')).toBeTruthy()
+    await screen.findByText('今天想研究什么？')
   })
 
   it('全页视图下点击「新建分析」应回聊天首页（bug 复现）', async () => {
@@ -130,7 +130,7 @@ describe('下载中心页面（add-download-center Task 2）', () => {
     // 侧边栏「新建分析」按钮:任何页面都应收敛回首页聊天
     fireEvent.click(screen.getByTestId('sidebar-new'))
     await waitFor(() => expect(window.location.pathname).toBe('/'))
-    expect(await screen.findByText('今天想研究什么？')).toBeTruthy()
+    await screen.findByText('今天想研究什么？')
   })
 
   it('接口失败 toast 报错且不以空态冒充', async () => {
@@ -151,7 +151,7 @@ describe('下载中心页面（add-download-center Task 2）', () => {
     // 标题栏固定返回入口在所有状态下可见
     fireEvent.click(screen.getByTestId('downloads-back'))
     await waitFor(() => expect(window.location.pathname).toBe('/'))
-    expect(await screen.findByText('今天想研究什么？')).toBeTruthy()
+    await screen.findByText('今天想研究什么？')
   })
 
   it('列表有文件时标题栏返回按钮同样可回会话页', async () => {
@@ -161,7 +161,7 @@ describe('下载中心页面（add-download-center Task 2）', () => {
     await screen.findAllByTestId('download-row')
     fireEvent.click(screen.getByTestId('downloads-back'))
     await waitFor(() => expect(window.location.pathname).toBe('/'))
-    expect(await screen.findByText('今天想研究什么？')).toBeTruthy()
+    await screen.findByText('今天想研究什么？')
   })
 
   it('后端持续失败时「恢复会话中」退场显示空态（fix: 恢复态无限卡住）', { timeout: 20000 }, async () => {
@@ -185,7 +185,7 @@ describe('下载中心页面（add-download-center Task 2）', () => {
     await screen.findByTestId('restoring-state')
     // sessions 持续失败 → 恢复指示在 3 次失败（约 3.5s）后退场，空态首页放行
     await waitFor(() => expect(screen.queryByTestId('restoring-state')).toBeNull(), { timeout: 12000 })
-    expect(await screen.findByText('今天想研究什么？')).toBeTruthy()
+    await screen.findByText('今天想研究什么？')
   })
 
   it('侧边栏「下载管理」入口跳转 /downloads（展开态底部入口已移除，走折叠态图标栏）', async () => {

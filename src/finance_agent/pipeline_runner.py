@@ -23,6 +23,7 @@ from typing import Any, cast
 
 from finance_agent import pipeline_watchdog, session_store
 from finance_agent.failure_text import failure_reason_text
+from finance_agent.sessions import lifecycle
 from finance_agent.stream_registry import registry as stream_registry
 from finance_agent.timeline_builder import (
     NodeTimelineAccumulator,
@@ -35,6 +36,15 @@ from finance_agent.timeline_builder import (
 # 四分析师并行 R1 单轮可达 ~16 分钟。600s 默认会把「合理但偏慢」的分析
 # 误判为超时。部署可用 PIPELINE_TIMEOUT_SECONDS 环境变量覆盖。
 PIPELINE_TIMEOUT_DEFAULT_SECONDS = 2400
+
+
+def resolve_pipeline_timeout() -> float:
+    """解析管线全局超时（秒）：PIPELINE_TIMEOUT_SECONDS 环境变量，缺省取默认常量。
+
+    单一解析入口，供 PipelineRunner._run 与 agent_factory._make_run_deep_analysis 共用。
+    """
+    return float(os.environ.get("PIPELINE_TIMEOUT_SECONDS", str(PIPELINE_TIMEOUT_DEFAULT_SECONDS)))
+
 
 logger = logging.getLogger(__name__)
 
@@ -383,7 +393,7 @@ class PipelineRunner:
             stalled_for, state.last_event_type, state.last_node
         )
         pipeline_watchdog.mark_stalled(session_id)
-        session_store.update_session_status(session_id, "failed", failure_reason=reason)
+        lifecycle.mark_failed(session_id, failure_reason=reason)
         logger.warning("管线停滞判死 session=%s %s", session_id, reason)
         if state.loop is not None:
             try:
@@ -443,9 +453,7 @@ class PipelineRunner:
         # node_start 置位、node_complete 清空（用户决策 2026-07-30）
         currentNode = ""
         # 管线全局超时（环境变量可配置，默认 2400s = 40 分钟）
-        pipeline_timeout = float(
-            os.environ.get("PIPELINE_TIMEOUT_SECONDS", str(PIPELINE_TIMEOUT_DEFAULT_SECONDS))
-        )
+        pipeline_timeout = resolve_pipeline_timeout()
         start_time = time.time()
         # 终态是否已发布（cancel/超时/异常时为 True，finally 不再发 done）
         terminalPublished = False
@@ -529,9 +537,7 @@ class PipelineRunner:
                 # 总墙钟检查（总预算语义不变；停滞由独立看门狗线程 _watch_stall 负责
                 # ——阻塞读期间本循环不可达，循环内检查只能覆盖「有事件流动」场景）
                 if time.time() - start_time > pipeline_timeout:
-                    session_store.update_session_status(
-                        session_id, "failed", failure_reason="管线执行超时"
-                    )
+                    lifecycle.mark_failed(session_id, failure_reason="管线执行超时")
                     if loop is not None:
                         _flush_pending()
                         _publish_terminal(
@@ -634,7 +640,7 @@ class PipelineRunner:
         except Exception as e:
             logger.exception("后台管线执行异常 session=%s", session_id)
             reason = failure_reason_text(e, context="管线事件源或事件处理")
-            session_store.update_session_status(session_id, "failed", failure_reason=reason)
+            lifecycle.mark_failed(session_id, failure_reason=reason)
             if loop is not None:
                 _flush_pending()
                 _publish_terminal(

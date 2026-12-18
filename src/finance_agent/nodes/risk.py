@@ -10,7 +10,7 @@ import json
 import logging
 import math
 import re
-from typing import cast
+from typing import Any, cast
 
 from finance_agent.debate_anchors import anchor_stats, check_argument_anchors
 from finance_agent.execution.hysteresis import evaluate_direction_hysteresis
@@ -25,8 +25,18 @@ from finance_agent.nodes._llm_utils import (
     holdings_holds,
     kline_staleness_line,
 )
+from finance_agent.nodes.final_gates import (
+    INACTION_GATE,
+    PRICE_CROSS_CHECK_GATE,
+    PRICE_GATE,
+    REEVAL_GATE,
+    TRIGGER_GATE,
+    build_final_gates,
+    reannotate,
+    run_gates,
+)
 from finance_agent.nodes.validate import apply_payout_self_check as _apply_payout_self_check
-from finance_agent.nodes.validate import final_price_missing, inaction_rationale_missing
+from finance_agent.nodes.validate import final_price_missing
 from finance_agent.outcome.track_record.model import recent_directions
 from finance_agent.prompts.loader import load_prompt_with_meta
 
@@ -551,185 +561,23 @@ def risk_judge(state: dict) -> dict:
             holdings_check = {"result": "pass", "note": "打回后已改判"}
         # 终稿换代：sell_type 定型结论已被门禁重试覆盖，如实清空避免陈旧标注
         _sell_type_note = ""
-    # 终稿价位完整性（extend-payout-self-check-coverage，601888 实证：buy 价位全 None
-    # 直通）：buy/sell 缺失首次打回重试一次；仍缺放行 + 如实标注（同 Trader 价检语义）
-    final_price_check: dict = {"result": "pass", "note": _sell_type_note}
-    _missing = final_price_missing(decision)
-    if _missing:
-        if "exit_schedule" in _missing:
-            # 分型分支（add-holdings-context）：exit 形态缺减仓节奏时 MUST 要节奏，
-            # 沿用建仓价位措辞会要求补 entry/stop/target 来满足 exit 校验（自相矛盾）
-            retry_context = (
-                f"{context}\n\n【减仓节奏申报打回】终稿 sell_type 为 exit（持有者减仓），"
-                "必须申报 exit_schedule 减仓节奏，当前缺失：exit_schedule。请重新输出"
-                "补全 exit_schedule（一句话写清批次与触发，如「分两批：现价减半、"
-                "跌破600清仓」）的完整决策 JSON。若受众并未持有该标的（无敞口可退），"
-                "请改为 watch 并申报 inaction_reason 与 reeval_triggers。"
-            )
-        else:
-            retry_context = (
-                f"{context}\n\n【价位完整性打回】{'buy' if decision.action == 'buy' else 'sell'}"
-                f"决策必须结构化申报数值价位，缺失：{'、'.join(_missing)}。"
-                "请重新输出补全 entry_price/stop_loss/target_price 的完整决策 JSON（继承或显式改写 Trader 价位均可，但必须以结构化字段申报）。"
-            )
-        data = call_llm_for_json(
-            retry_context,
-            system=system,
-            api_key=api_key,
-            node_name="risk_judge",
-            llm_config=state.get("llm_config"),
-            stock_code=state.get("stock_code"),
-            prompt_name=_pinfo.prompt_name,
-            prompt_version=_pinfo.prompt_version,
-        )
-        decision = TradeDecision.model_validate(data)
-        _missing = final_price_missing(decision)
-        if _missing:
-            final_price_check["note"] = f"已打回仍未申报：{'、'.join(_missing)}"
-        elif str(getattr(decision, "action", "")) in ("watch", "hold"):
-            # 终审 I-1：重试输出非执行动作时「已申报」是错话——如实标注价位不适用
-            final_price_check["note"] = "打回后改为非执行动作（价位不适用）"
-        else:
-            final_price_check["note"] = "打回后已申报"
-    # 终稿非执行动作理由完整性（require-watch-hold-rationale）：watch/hold 缺理由
-    # 首次打回重试一次；仍缺放行 + 如实标注（与 final_price_check 同款一次重试语义）
-    final_inaction_check: dict = {"result": "pass", "note": ""}
-    _missing_inaction = inaction_rationale_missing(decision)
-    if _missing_inaction:
-        retry_context = (
-            f"{context}\n\n【非执行动作理由打回】watch/hold 终稿必须结构化申报不行动理由"
-            f"与再评估触发条件，缺失：{'、'.join(_missing_inaction)}。"
-            "请重新输出补全 inaction_reason（一句话，具体到当前不满足执行条件的点）与 "
-            "reeval_triggers（1-3 条可观察、可判定的再评估触发条件）的完整决策 JSON。"
-        )
-        data = call_llm_for_json(
-            retry_context,
-            system=system,
-            api_key=api_key,
-            node_name="risk_judge",
-            llm_config=state.get("llm_config"),
-            stock_code=state.get("stock_code"),
-            prompt_name=_pinfo.prompt_name,
-            prompt_version=_pinfo.prompt_version,
-        )
-        decision = TradeDecision.model_validate(data)
-        _missing_inaction = inaction_rationale_missing(decision)
-        if _missing_inaction:
-            final_inaction_check["note"] = f"已打回仍未申报：{'、'.join(_missing_inaction)}"
-        else:
-            final_inaction_check["note"] = "打回后已申报"
-        # I-1（终审）：理由重试使终稿换代，价位块结论作废——复核并如实改注
-        _recheck_price_note_after_retry(decision, final_price_check, "理由重试")
-    # 终稿执行动作再评估触发条件必填化（update-decision-integrity-gates Task 3，
-    # 601818 实证：sell 终稿无任何再评估触发条件，保守/中性方两轮辩论均点名
-    # 「reeval_triggers 为空是纪律性缺陷」，FM 仍以「执行安排完备」批准）：buy/sell
-    # 清洗后 reeval_triggers 为空 → 打回一次（与 final_price_check 同款一次重试语义），
-    # feedback 提示可从风险辩论共识结构化申报；仍空放行 + 如实标注，MUST NOT 虚构
-    # 条目。Trader 侧 plan 的 buy/sell 维持现状直通（缺口在终稿层收口，避免双点位
-    # 校验叠加打回循环）。
-    final_reeval_check: dict = {"result": "pass", "note": ""}
-    if str(getattr(decision, "action", "")) in ("buy", "sell") and not decision.reeval_triggers:
-        retry_context = (
-            f"{context}\n\n【再评估触发条件打回】buy/sell 终稿必须结构化申报再评估触发条件"
-            "（退出后监控机制），当前 reeval_triggers 为空，缺失：reeval_triggers。"
-            "可从风险辩论中保守/中性方已提出的触发条件结构化申报"
-            "（1-3 条可观察、可判定的再评估触发条件），"
-            "请重新输出补全 reeval_triggers 的完整决策 JSON。"
-        )
-        data = call_llm_for_json(
-            retry_context,
-            system=system,
-            api_key=api_key,
-            node_name="risk_judge",
-            llm_config=state.get("llm_config"),
-            stock_code=state.get("stock_code"),
-            prompt_name=_pinfo.prompt_name,
-            prompt_version=_pinfo.prompt_version,
-        )
-        decision = TradeDecision.model_validate(data)
-        if not decision.reeval_triggers:
-            final_reeval_check["note"] = "已打回仍未申报再评估触发条件"
-        else:
-            final_reeval_check["note"] = "打回后已申报"
-        # 重试使终稿换代，按既有「重试后复核前序结论」模式复核价位/理由结论
-        # （不再触发新一轮打回，MUST NOT 死循环）
-        _recheck_price_note_after_retry(decision, final_price_check, "再评估重试")
-        _missing_inaction_after = inaction_rationale_missing(decision)
-        if _missing_inaction_after:
-            final_inaction_check["note"] = (
-                "再评估重试后终稿改为非执行动作且理由缺失："
-                f"{'、'.join(_missing_inaction_after)}（未再次打回，如实标注）"
-            )
-    # add-watch-trigger-tracking：watch 终稿双向触发位申报检查（同 final_reeval_check
-    # 一次打回语义）。触发位是 watch 唯一的可执行承诺，必须结构化可追踪；两个均缺失
-    # 打回一次，仍缺放行 + 如实标注（MUST NOT 死循环/虚构）。buy/sell/hold 不约束。
-    final_trigger_check: dict = {"result": "pass", "note": ""}
-    if str(getattr(decision, "action", "")) == "watch" and (
-        getattr(decision, "trigger_high", None) is None
-        and getattr(decision, "trigger_low", None) is None
-    ):
-        retry_context = (
-            f"{context}\n\n【触发位申报打回】watch 终稿必须结构化申报双向触发位"
-            "（trigger_high=上破触发价，须严格高于最新收盘价；trigger_low=下破触发价，"
-            "须严格低于最新收盘价），当前两者均缺失。"
-            "可从风险辩论与再评估触发条件中的价位线索申报（如「站上 X 重估」→ trigger_high=X）。"
-            "请重新输出补全 trigger_high/trigger_low 的完整决策 JSON。"
-        )
-        data = call_llm_for_json(
-            retry_context,
-            system=system,
-            api_key=api_key,
-            node_name="risk_judge",
-            llm_config=state.get("llm_config"),
-            stock_code=state.get("stock_code"),
-            prompt_name=_pinfo.prompt_name,
-            prompt_version=_pinfo.prompt_version,
-        )
-        decision = TradeDecision.model_validate(data)
-        if str(getattr(decision, "action", "")) != "watch":
-            # 打回使终稿换代翻转了动作（如 watch→buy）：触发位申报对非 watch 终稿
-            # 不再适用（buy/sell/hold 不约束触发位），「已打回仍未申报触发位」即
-            # 错话且含完整性标记词（仍未申报）会误渲染「审批对象结构不完整标注」。
-            # 如实降级备注——措辞避开 _FM_INCOMPLETE_MARKERS（report.py 仍未申报/缺失）。
-            final_trigger_check["note"] = "触发位重试后终稿改为非 watch 动作，触发位申报不再适用"
-        elif (
-            getattr(decision, "trigger_high", None) is None
-            and getattr(decision, "trigger_low", None) is None
-        ):
-            final_trigger_check["note"] = "已打回仍未申报触发位"
-        else:
-            final_trigger_check["note"] = "打回后已申报"
-        # 重试使终稿换代，复核前序结论（不再触发新一轮打回，MUST NOT 死循环）
-        _recheck_price_note_after_retry(decision, final_price_check, "触发位重试")
-        _missing_inaction_after = inaction_rationale_missing(decision)
-        if _missing_inaction_after:
-            final_inaction_check["note"] = (
-                "触发位重试后终稿理由缺失："
-                f"{'、'.join(_missing_inaction_after)}（未再次打回，如实标注）"
-            )
-        if not decision.reeval_triggers:
-            final_reeval_check["note"] = (
-                final_reeval_check["note"]
-                or "触发位重试后 reeval_triggers 为空（未再次打回，如实标注）"
-            )
-    # 赔率自检（任务 6 + extend-payout-self-check-coverage）：终稿 reasoning 自报赔率
-    # vs 自身价位代码计算——冲突原位修正；转述窗口跳过（计数上报）
-    _reasoning, _payout_fixed, _payout_skipped = _apply_payout_self_check(
-        decision.reasoning,
-        decision.action,
-        decision.entry_price,
-        decision.stop_loss,
-        decision.target_price,
-        decision.sell_type,
-    )
-    if _payout_fixed:
-        decision = decision.model_copy(update={"reasoning": _reasoning})
+    payout_counts = {"fixed": False, "skipped": 0}
 
-    # 决策文本价位交叉校验门禁（update-decision-integrity-gates Task 1 →
-    # update-decision-price-gate）：reeval_triggers/inaction_reason/reasoning 的
-    # 自由文本价位 vs state 已验证技术指标。anomaly 非空 → 携明细定向打回重试一次 →
-    # 重放 payout self-check → 复检；修正放行（note「打回后已修正」），仍异常 gate fail
-    # （after_risk_judge 据此阻断，不进 FM 审批）。校验器自身异常 fail-open（放行 + 告警）。
+    def _run_payout_self_check(dec: TradeDecision) -> TradeDecision:
+        reasoning, fixed, skipped = _apply_payout_self_check(
+            dec.reasoning,
+            dec.action,
+            dec.entry_price,
+            dec.stop_loss,
+            dec.target_price,
+            dec.sell_type,
+        )
+        if fixed:
+            dec = dec.model_copy(update={"reasoning": reasoning})
+        payout_counts["fixed"] = payout_counts["fixed"] or fixed
+        payout_counts["skipped"] += skipped
+        return dec
+
     def _run_price_check(dec: TradeDecision) -> list[dict]:
         try:
             return check_decision_prices(
@@ -742,40 +590,12 @@ def risk_judge(state: dict) -> dict:
             logger.warning("decision_price_check 执行失败（fail-open 放行）", exc_info=True)
             return []
 
-    decision_price_anomalies = _run_price_check(decision)
-    decision_price_gate: dict = {"result": "pass", "note": ""}
-    if decision_price_anomalies:
-        # 首次 anomaly 快照（update-decision-price-gate-admission）：重试后残留
-        # 与此比较做恶化判据（见下方分层注释）
-        first_anomalies: list[dict] = list(decision_price_anomalies)
-        # 反馈四要素（delta spec）：原始文本片段（source_text）+ 指标名/已验证值/
-        # 偏差幅度（message 携带）。单侧缺失退化为另一侧，两侧皆空不拼入；
-        # 全部为空时兜底「（无明细）」，MUST NOT 拼出空反馈打回。
-        feedback_parts: list[str] = []
-        for anomaly in decision_price_anomalies:
-            if not isinstance(anomaly, dict):
-                continue
-            sides = [str(anomaly.get("source_text") or ""), str(anomaly.get("message") or "")]
-            detail = "：".join(part for part in sides if part)
-            if detail:
-                feedback_parts.append(detail)
-        feedback = "；".join(feedback_parts) or "（无明细）"
-        retry_context = (
-            f"{context}\n\n【决策价位交叉校验打回】终稿自由文本价位与已验证技术指标冲突：{feedback}。"
-            "请核对相关价位（以已验证指标值为准），修正后重新输出完整决策 JSON。"
-            # 机械可执行规则（601066 10-07 阻断复盘，#254 后继）：无规则时修正 LLM
-            # 补了 24.60 门槛却保留「站上 entry_ref 23.03」，改写文本成为新
-            # source_text → 恶化判据阻断——规则必须说到「怎么改才算改干净」。
-            "修正规则：触发条件中的上破类价位 MUST 严格高于最新收盘价、跌破类 MUST "
-            "严格低于最新收盘价；等于收盘价的价位（含 entry_ref）MUST NOT 保留在"
-            "触发条件中——需要现价语境时以陈述句写入 reasoning（如「现价 23.03」），"
-            "不得写成触发条件；上破条件建议附加确认语义（放量突破/收盘站稳）以保留"
-            "筛选力。文本价位 MUST 落在 price_levels 参考带内（或等于带边界值）；"
-            "带外的回踩/止损 MUST 改写为定性表述（如「回踩至止损参考带下沿附近」）"
-            "或改用带内边界值，MUST NOT 保留带外裸数字，否则校验器会再次阻断。"
-        )
+    def _price_check(dec: TradeDecision, _state: dict) -> list[dict]:
+        return _run_price_check(dec)
+
+    def _retry(gate: Any, suffix: str) -> TradeDecision:
         data = call_llm_for_json(
-            retry_context,
+            f"{context}\n\n{suffix}",
             system=system,
             api_key=api_key,
             node_name="risk_judge",
@@ -784,75 +604,31 @@ def risk_judge(state: dict) -> dict:
             prompt_name=_pinfo.prompt_name,
             prompt_version=_pinfo.prompt_version,
         )
-        decision = TradeDecision.model_validate(data)
-        decision_price_gate["note"] = "打回后已修正"
-        # 重试换代重放 payout self-check（重试可能再引入自算赔率），计数合并不清零
-        _reasoning2, _payout_fixed2, _payout_skipped2 = _apply_payout_self_check(
-            decision.reasoning,
-            decision.action,
-            decision.entry_price,
-            decision.stop_loss,
-            decision.target_price,
-            decision.sell_type,
-        )
-        if _payout_fixed2:
-            decision = decision.model_copy(update={"reasoning": _reasoning2})
-        _payout_fixed = _payout_fixed or _payout_fixed2
-        _payout_skipped += _payout_skipped2
-        # 重试换代复核价位完整性结论（I-1 模式：如实改注，不再打回，MUST NOT 死循环）
-        _recheck_price_note_after_retry(decision, final_price_check, "价位交叉校验重试")
-        # 重试换代复核兄弟结论（比照再评估重试 I-1 链，评审 Minor 收口）：终稿换代后
-        # 理由/触发条件结论可能失真——如实改注，不再打回（MUST NOT 死循环、不得虚报「已申报」）
-        _missing_inaction_after = inaction_rationale_missing(decision)
-        if _missing_inaction_after:
-            final_inaction_check["note"] = (
-                "价位交叉校验重试后终稿为非执行动作且理由缺失："
-                f"{'、'.join(_missing_inaction_after)}（未再次打回，如实标注）"
-            )
-        if not decision.reeval_triggers:
-            final_reeval_check["note"] = (
-                "价位交叉校验重试后终稿未申报再评估触发条件（未再次打回，如实标注）"
-            )
-        # 重试换代复核触发位结论（add-watch-trigger-tracking 评审收口）：门禁重试可把
-        # 终稿翻成 watch 而双向触发位缺失——主块此时已过，空注 pass 是假阳性。打回
-        # 预算已被门禁用掉，不再打回（MUST NOT 死循环），如实标注放行
-        if (
-            str(getattr(decision, "action", "")) == "watch"
-            and getattr(decision, "trigger_high", None) is None
-            and getattr(decision, "trigger_low", None) is None
-        ):
-            final_trigger_check["note"] = (
-                "价位交叉校验重试后终稿改为 watch 且触发位缺失（未再次打回，如实标注）"
-            )
-        decision_price_anomalies = _run_price_check(decision)
-        if decision_price_anomalies:
-            # 门禁准入恶化判据分层（update-decision-price-gate-admission，owner 终裁
-            # 已批）：残留 ⊆ 首次（source_text 同源且条数不增）= LLM 坚持原文本的合理
-            # 申辩形态（多为校验器语义盲区，incident 034 实证）→ 放行 + 如实标注待
-            # 人工终裁；残留恶化（新增 source 或条数增加）= 重试引入新错误 → 阻断。
-            # source_text 为校验器提取的原文片段：LLM 改写文本必然产生新片段，
-            # 集合精确运算即可刻画「未采纳修正且未引入新错误」，模糊匹配不需要
-            # （模糊地带按恶化阻断，保守方向正确）。
-            first_sources = {
-                str(a.get("source_text") or "") for a in first_anomalies if isinstance(a, dict)
-            }
-            resid_sources = {
-                str(a.get("source_text") or "")
-                for a in decision_price_anomalies
-                if isinstance(a, dict)
-            }
-            worse = len(decision_price_anomalies) > len(first_anomalies) or any(
-                s not in first_sources for s in resid_sources
-            )
-            if worse:
-                decision_price_gate["result"] = "fail"
-                decision_price_gate["note"] = (
-                    f"已打回仍恶化（新增异常文本或条数增加）：{len(decision_price_anomalies)} 条残留"
-                )
-            else:
-                decision_price_gate["note"] = (
-                    f"打回后残留 {len(decision_price_anomalies)} 条未清零（未恶化，放行待人工终裁）"
-                )
+        return TradeDecision.model_validate(data)
+
+    gates = build_final_gates(
+        price_check=_price_check,
+        after_price_retry=lambda dec, _state, _initial: _run_payout_self_check(dec),
+        before_price_check=lambda dec, _state: _run_payout_self_check(dec),
+    )
+    decision, gate_outcomes = run_gates(
+        gates,
+        decision,
+        state,
+        _retry,
+        seed_notes={PRICE_GATE: _sell_type_note},
+    )
+    price_outcome = gate_outcomes[PRICE_GATE]
+    inaction_outcome = gate_outcomes[INACTION_GATE]
+    reeval_outcome = gate_outcomes[REEVAL_GATE]
+    trigger_outcome = gate_outcomes[TRIGGER_GATE]
+    cross_check_outcome = gate_outcomes[PRICE_CROSS_CHECK_GATE]
+    final_price_check = price_outcome.as_check()
+    final_inaction_check = inaction_outcome.as_check()
+    final_reeval_check = reeval_outcome.as_check()
+    final_trigger_check = trigger_outcome.as_check()
+    decision_price_gate = cross_check_outcome.as_check()
+    decision_price_anomalies = list(cross_check_outcome.missing)
 
     # ── 终稿收口（add-holdings-context T5：打回预算已尽，MUST NOT 再触发 LLM 打回）──
     # 1) sell_type 幂等收口：上方的分型定型块只覆盖「首次输出未申报」；其后各打回
@@ -871,6 +647,7 @@ def risk_judge(state: dict) -> dict:
         _missing_after_collapse = final_price_missing(decision)
         if _missing_after_collapse:
             _collapse_note += f"；终稿仍缺：{'、'.join(_missing_after_collapse)}（已打回仍未申报）"
+        price_outcome.note = _collapse_note
         final_price_check["note"] = _collapse_note
         _sell_type_collapse_note = _collapse_note
     # 2) 门禁判据终稿复核：后续打回换代可能把门禁已降级的终稿翻回 sell/exit，或
@@ -890,36 +667,18 @@ def risk_judge(state: dict) -> dict:
             holdings_check["note"] += (
                 "；历史披露：终稿收口时 sell_type 曾按未申报默认 exit，该结论已被终稿复核降级覆盖"
             )
-        # 终稿复核降级换代后价位注须订正（评审 I-1）：注可能仍写着对 sell/exit 的
-        # 结论（收口注「默认 exit…」/各重试注），对完整 watch 终稿已成失真陈述——
-        # 且注含标记词会经 report._fm_incomplete_integrity_block 渲染用户可见的
-        # 「审批对象结构不完整标注」，并进 FM 审批上下文。复用重试回路的换代改注
-        # helper（如实标注已被降级覆盖，不再打回）
-        _recheck_price_note_after_retry(decision, final_price_check, "终稿复核降级")
+        # 终稿复核降级换代后统一重写此前各闸 note（annotation-only，不再打回）：
+        # 价位注可能仍写着对 sell/exit 的结论，或含完整性标记词——如实标注已被降级覆盖。
         # 价位复核结果（decision_price_anomalies/decision_price_gate）保持降级前
         # sell 终稿的结论不重跑：降级清空的是分型/节奏/建仓价位（非校验器输入），
         # 校验输入 reeval_triggers/reasoning 与触发位均未被降级改动，唯一被替换的
         # inaction_reason 是固定无价位文案（不引入新 anomaly）——既有价位复核结论
-        # 对新终稿仍成立
-        # 终稿换代改判 watch：复核兄弟结论（同 I-1 链模式，不再打回，不得留空注假阳性）
-        _missing_inaction_final = inaction_rationale_missing(decision)
-        if _missing_inaction_final:
-            final_inaction_check["note"] = (
-                "终稿复核降级后改为非执行动作且理由缺失："
-                f"{'、'.join(_missing_inaction_final)}（未再次打回，如实标注）"
-            )
-        if not decision.reeval_triggers:
-            final_reeval_check["note"] = (
-                final_reeval_check["note"]
-                or "终稿复核降级后 reeval_triggers 为空（未再次打回，如实标注）"
-            )
-        if (
-            getattr(decision, "trigger_high", None) is None
-            and getattr(decision, "trigger_low", None) is None
-        ):
-            final_trigger_check["note"] = (
-                "终稿复核降级后改为 watch 且触发位缺失（未再次打回，如实标注）"
-            )
+        # 对新终稿仍成立。
+        reannotate(gates, gate_outcomes, decision, state, "终稿复核降级")
+        final_price_check = price_outcome.as_check()
+        final_inaction_check = inaction_outcome.as_check()
+        final_reeval_check = reeval_outcome.as_check()
+        final_trigger_check = trigger_outcome.as_check()
 
     # 3) exit 三价极性归一（#606 终稿残留）：风控席位可能写 short 惯例，确定性交换
     #    并留痕（spec「三价字段极性契约」：exit 惯例 stop<entry<target）
@@ -927,23 +686,12 @@ def risk_judge(state: dict) -> dict:
     if final_price_polarity_check["result"] == "corrected":
         # 交换换了赔率分母方向：归一前 short 公式下赔率缺失（跳过自检），归一后
         # 可算——按既有「换代重放 payout self-check」模式补跑，文本不残留旧口径赔率
-        _reasoning3, _payout_fixed3, _payout_skipped3 = _apply_payout_self_check(
-            decision.reasoning,
-            decision.action,
-            decision.entry_price,
-            decision.stop_loss,
-            decision.target_price,
-            decision.sell_type,
-        )
-        if _payout_fixed3:
-            decision = decision.model_copy(update={"reasoning": _reasoning3})
-        _payout_fixed = _payout_fixed or _payout_fixed3
-        _payout_skipped += _payout_skipped3
+        decision = _run_payout_self_check(decision)
 
     return {
         "final_trade_decision": decision,
-        "payout_ratio_corrected": _payout_fixed,
-        "payout_ratio_conflict_skipped": _payout_skipped,
+        "payout_ratio_corrected": payout_counts["fixed"],
+        "payout_ratio_conflict_skipped": payout_counts["skipped"],
         "final_price_check": final_price_check,
         "final_inaction_check": final_inaction_check,
         "final_reeval_check": final_reeval_check,

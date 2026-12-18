@@ -64,22 +64,49 @@ class TestStreamGraphRootSpan:
     def test_no_langfuse_no_crash(self):
         from finance_agent.agent_factory import _stream_graph
 
+        graph = MagicMock()
+        chunk = ("custom", {"type": "thinking", "token": "t", "node": "trader"})
+        graph.stream.return_value = iter([chunk])
         with (
             patch("finance_agent.langfuse_tracing.get_langfuse", return_value=None),
             patch("finance_agent.langfuse_tracing.get_callback_handler", return_value=None),
-            patch("finance_agent.graph.build_5layer_graph", _fake_graph),
+            patch("finance_agent.graph.build_5layer_graph", lambda: graph),
         ):
-            list(_stream_graph({"stock_code": "600519"}, session_id="sess-1"))  # 不抛
+            events = list(_stream_graph({"stock_code": "600519"}, session_id="sess-1"))  # 不抛
+        assert events == [chunk], "未配置 Langfuse 时流应原样透传图事件（降级不空转）"
 
 
 class TestRunGraphStreamingRootSpan:
     """api._run_graph_streaming(直接 deep SSE 入口)。"""
 
     def test_creates_root_span(self):
-        # _run_graph_streaming 是 async generator,验证它建立 root span
-        # 通过检查 api 模块的 graph 调用边界是否包了 start_as_current_observation
-        # 这里间接验证:模块级应有 root span 建立逻辑(实现后补直接测试)
-        pass
+        from finance_agent.api import AnalyzeRequest, _run_graph_streaming
+
+        mock_lf = MagicMock()
+        mock_root = MagicMock()
+        mock_root.__enter__.return_value = mock_root
+        mock_lf.start_as_current_observation.return_value = mock_root
+        req = AnalyzeRequest(query="深度分析600519", stock_code="600519")
+        fake = MagicMock()
+        fake.stream.return_value = iter([])
+        with (
+            patch("finance_agent.langfuse_tracing.get_langfuse", return_value=mock_lf),
+            patch("finance_agent.langfuse_tracing.get_callback_handler", return_value=None),
+            patch("finance_agent.api.graph", fake),
+            patch("langfuse.propagate_attributes") as mock_prop,
+        ):
+            mock_prop.return_value = MagicMock()
+            list(_run_graph_streaming("600519", "贵州茅台", req, "aid-1", 0.0, session_id="sess-1"))
+
+        mock_lf.start_as_current_observation.assert_called_once()
+        kwargs = mock_lf.start_as_current_observation.call_args.kwargs
+        assert kwargs["as_type"] == "span"
+        assert "deep_analysis" in kwargs["name"]
+        assert "贵州茅台" in kwargs["name"]
+        assert kwargs["input"]["stock_code"] == "600519"
+        mock_root.__enter__.assert_called_once()
+        mock_root.__exit__.assert_called_once()
+        mock_prop.assert_called_once_with(session_id="sess-1", user_id=None)
 
 
 def _fake_graph_with_report(report_text: str = "# 贵州茅台分析报告\n完整正文……"):
@@ -145,12 +172,13 @@ class TestStreamGraphEvalData:
             patch("finance_agent.langfuse_tracing.get_callback_handler", return_value=None),
             patch("finance_agent.graph.build_5layer_graph", _fake_graph_with_report),
         ):
-            list(
+            events = list(
                 _stream_graph(
                     {"stock_code": "600519", "stock_name": "贵州茅台"},
                     session_id="sess-1",
                 )
             )  # 不抛
+        assert events, "未配置 Langfuse 时含报告的流仍应产出事件"
 
 
 class TestRunGraphStreamingEvalData:
@@ -210,9 +238,10 @@ class TestRunGraphStreamingEvalData:
             patch("langfuse.propagate_attributes") as mock_prop,
         ):
             mock_prop.return_value = MagicMock()
-            list(
+            events = list(
                 _run_graph_streaming("600519", "贵州茅台", req, "aid-1", 0.0, session_id="sess-1")
             )  # 不抛
+        assert events, "未配置 Langfuse 时 SSE 流仍应产出事件"
 
 
 def _analyst_report_obj(name: str):

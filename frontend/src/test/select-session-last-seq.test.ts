@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { StreamStore } from '../stores/streamStore'
 import type { SessionDetail } from '../types'
 
@@ -16,6 +16,10 @@ function detail(status: string, lastSeq: number): SessionDetail {
     chat_history: [{ role: 'user', content: 'q', ts: '2026-08-10T00:00:00' }],
   } as unknown as SessionDetail
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 describe('rebuildSession lastSeq 续传游标（journal replay 架构）', () => {
   it('running 会话 lastSeq=0（全量 replay，不跳过任何历史事件）', () => {
@@ -42,11 +46,29 @@ describe('rebuildSession lastSeq 续传游标（journal replay 架构）', () =>
     expect(store.getSnapshot('s1').lastSeq).toBe(88)
   })
 
-  it('running 会话即使前端内存有旧 lastSeq 也强制归 0（刷新场景：内存已清空，但防御）', () => {
-    // 刷新后 store 是新实例，existing.lastSeq 不存在；但即使切回一个内存中
-    // 还有旧 lastSeq 的在途会话，rebuild 也应归 0（它要全量 replay 重建完整状态）
+  it('running 会话即使前端内存有旧 lastSeq 也强制归 0（刷新场景：内存已清空，但防御）', async () => {
+    // 先经真实 submit 把会话状态推进到 lastSeq=50（模拟内存中已有在途状态）
     const store = new StreamStore()
-    store['streams'].set('s1', { phase: 'streaming', messages: [], lastSeq: 50, origin: 'live' })
+    const encoder = new TextEncoder()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(
+                encoder.encode('data: {"type":"chat_token","token":"x","seq":50}\n\n'),
+              )
+              c.close()
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+      ),
+    )
+    await store.submit({ message: 'q', api_key: 'k', user_id: 'u', session_id: 's1' })
+    expect(store.getSnapshot('s1').lastSeq).toBe(50)
+
     store.rebuildSession('s1', detail('running', 100))
     expect(store.getSnapshot('s1').lastSeq).toBe(0)
   })

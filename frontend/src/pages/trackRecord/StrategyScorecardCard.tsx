@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 
 import type { ScorecardFamily, ScorecardReason, ScorecardsResponse } from '../../types'
 
@@ -73,31 +75,21 @@ function SlotReason({ reason }: { reason: ScorecardReason | null | undefined }) 
 }
 
 export function StrategyScorecardCard() {
-  const [data, setData] = useState<ScorecardsResponse | null>(null)
-  const [failed, setFailed] = useState(false)
-  // 族切换为本地 state（id 而非下标：载荷刷新后下标会漂移）
   const [familyId, setFamilyId] = useState<string | null>(null)
-
-  useEffect(() => {
-    let alive = true
-    fetch('/api/scorecards')
-      .then(r => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d: ScorecardsResponse) => {
-        // 畸形 200 体守卫（代理错误页等）：缺 families 直通 setData 会在渲染期
-        // 对 undefined 取 length 抛错炸整页 → 在 fetch 边界拦下走错误态
-        if (!d || !Array.isArray(d.families)) {
-          if (alive) setFailed(true)
-          return
+  const { data: resourceData, status } = useResource<ScorecardsResponse>(
+    () =>
+      apiGet<ScorecardsResponse>('/api/scorecards', (raw) => {
+        // 畸形 200 体守卫（代理错误页等）：缺 families 直通渲染会包错炸整页
+        const data = raw as ScorecardsResponse
+        if (!data || !Array.isArray(data.families)) {
+          throw new Error('invalid scorecards payload')
         }
-        if (alive) setData(d)
-      })
-      .catch(() => {
-        if (alive) setFailed(true)
-      })
-    return () => {
-      alive = false
-    }
-  }, [])
+        return data
+      }),
+    []
+  )
+  const data = status === 'ready' ? resourceData : null
+  const failed = status === 'error'
 
   const families = data?.families ?? []
   // 选中族：显式选择优先；id 不存在（载荷变化/首帧）时回落首族（注册表序）

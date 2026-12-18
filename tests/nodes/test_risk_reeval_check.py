@@ -188,8 +188,16 @@ class TestReevalTriggersModelCleaning:
         assert self._decision().reeval_triggers == []
 
     def test_noise_forms_do_not_raise_validation_error(self):
-        """清洗 MUST NOT 抛 ValidationError 中断管线（逐形态验证）。"""
-        for noise in (None, "单字符串", ["a", 1, None, "b"], {"x": 1}, 42):
-            TradeDecision.model_validate(
+        """清洗 MUST NOT 抛 ValidationError 中断管线（逐形态验证，清洗结果符合预期）。"""
+        cases = [
+            (None, []),
+            ("单字符串", ["单字符串"]),
+            (["a", 1, None, "b"], ["a", "b"]),
+            ({"x": 1}, []),
+            (42, []),
+        ]
+        for noise, expected in cases:
+            decision = TradeDecision.model_validate(
                 {"action": "sell", "confidence": 0.5, "reasoning": "r", "reeval_triggers": noise}
             )
+            assert decision.reeval_triggers == expected

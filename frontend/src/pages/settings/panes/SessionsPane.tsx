@@ -3,9 +3,11 @@
 // 「清空全部会话」为高危操作，弹二次确认框，确认后 POST /api/sessions/clear-all 并回调 onCleared。
 // delta add-analysis-concurrency-setting：新增「批量分析最大并发数」设置项
 // （GET/PUT /api/settings/analysis-concurrency；保存即作用于 AnalyzeQueue）。
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '../../../components/ui/button'
+import { useResource } from '../../../hooks/useResource'
+import { apiGet, apiRequest } from '../../../lib/api'
 
 interface SessionsPaneProps {
   // 清空成功后回调（父组件可用于刷新会话列表 / 提示）
@@ -24,6 +26,18 @@ interface AnalysisConcurrency {
 
 const CONCURRENCY_URL = '/api/settings/analysis-concurrency'
 
+function isAnalysisConcurrency(value: unknown): value is AnalysisConcurrency {
+  if (typeof value !== 'object' || value === null) return false
+  const data = value as Partial<AnalysisConcurrency>
+  return (
+    typeof data.value === 'number' &&
+    typeof data.min === 'number' &&
+    typeof data.max === 'number' &&
+    typeof data.source === 'string' &&
+    ['file', 'env', 'default'].includes(data.source)
+  )
+}
+
 const SOURCE_LABEL: Record<string, string> = {
   file: '已保存设置',
   env: '环境变量',
@@ -31,79 +45,61 @@ const SOURCE_LABEL: Record<string, string> = {
 }
 
 export function SessionsPane({ onCleared }: SessionsPaneProps) {
-  const [count, setCount] = useState<number | null>(null)
-  // 加载状态机：loading 首次加载中 / ready 已就绪（含刷新失败保留旧数据）/ error 首次加载失败
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  // 会话总数：初次挂载/重试走 reload（失败进错误态）；清空后走 refresh（静默，
+  // 失败保留旧 count 仅 toast）
+  const {
+    data: count,
+    status,
+    reload: reloadSessions,
+    refresh: refreshSessions,
+  } = useResource<number>(
+    async () => {
+      const data = await apiGet<{ sessions?: unknown }>('/api/sessions')
+      // 契约：GET /api/sessions 返回 { sessions: [...] }；缺字段或非数组视为失败
+      if (!Array.isArray(data.sessions)) throw new Error('invalid sessions payload')
+      return data.sessions.length
+    },
+    [],
+    { onError: () => toast.error('会话列表加载失败') }
+  )
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   // 并发设置（独立加载：失败只影响本区块，不阻塞会话列表）
-  const [concurrency, setConcurrency] = useState<AnalysisConcurrency | null>(null)
-  const [concurrencyInput, setConcurrencyInput] = useState('')
-  const [concurrencyStatus, setConcurrencyStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const {
+    data: concurrency,
+    status: concurrencyStatus,
+    reload: reloadConcurrency,
+    setData: setConcurrency,
+  } = useResource<AnalysisConcurrency>(
+    () =>
+      apiGet<AnalysisConcurrency>(CONCURRENCY_URL, (raw) => {
+        // 契约：值/区间必须是数字；source ∈ file/env/default（缺字段视为失败，不猜默认值）
+        if (!isAnalysisConcurrency(raw)) throw new Error('invalid concurrency payload')
+        return raw
+      }),
+    []
+  )
+  // 编辑草稿：null = 跟随服务端真值；输入/保存回填时落本地
+  const [concurrencyDraft, setConcurrencyDraft] = useState<string | null>(null)
   const [concurrencySaving, setConcurrencySaving] = useState(false)
   const [concurrencySaved, setConcurrencySaved] = useState(false)
   const [concurrencyError, setConcurrencyError] = useState<string | null>(null)
-
-  // 拉取会话总数：
-  // - mode='full'（初次挂载 / 失败后点重试）：进入 loading，失败置 error 渲染错误态
-  // - mode='refresh'（清空操作后刷新）：失败保留旧 count 不清空、不回落加载态，仅 toast
-  const loadSessions = useCallback(async (mode: 'full' | 'refresh' = 'full') => {
-    if (mode === 'full') setStatus('loading')
-    try {
-      const res = await fetch('/api/sessions')
-      if (!res.ok) throw new Error(String(res.status))
-      const data = (await res.json()) as { sessions?: unknown }
-      // 契约：GET /api/sessions 返回 { sessions: [...] }；缺字段或非数组视为失败
-      if (!Array.isArray(data.sessions)) throw new Error('invalid sessions payload')
-      setCount(data.sessions.length)
-      setStatus('ready')
-    } catch {
-      if (mode === 'full') setStatus('error')
-      toast.error('会话列表加载失败')
-    }
-  }, [])
-
-  const loadConcurrency = useCallback(async () => {
-    setConcurrencyStatus('loading')
-    try {
-      const res = await fetch(CONCURRENCY_URL)
-      if (!res.ok) throw new Error(String(res.status))
-      const data = (await res.json()) as AnalysisConcurrency
-      // 契约：值/区间必须是数字；source ∈ file/env/default（缺字段视为失败，不猜默认值）
-      if (
-        typeof data.value !== 'number' ||
-        typeof data.min !== 'number' ||
-        typeof data.max !== 'number' ||
-        !['file', 'env', 'default'].includes(data.source)
-      ) {
-        throw new Error('invalid concurrency payload')
-      }
-      setConcurrency(data)
-      setConcurrencyInput(String(data.value))
-      setConcurrencyStatus('ready')
-    } catch {
-      setConcurrencyStatus('error')
-    }
-  }, [])
-
-  useEffect(() => { void loadSessions() }, [loadSessions])
-  useEffect(() => { void loadConcurrency() }, [loadConcurrency])
+  const concurrencyInput = concurrencyDraft ?? (concurrency ? String(concurrency.value) : '')
 
   // 确认清空：POST clear-all 成功回调 onCleared，失败仅 toast。
-  // 提交期间 submitting 禁用确认按钮防重复点击；结束后走 refresh 刷新（失败保留旧数据）。
+  // 提交期间 submitting 禁用确认按钮防重复点击；结束后静默 refresh（失败保留旧数据）。
   const clearAll = async () => {
     setSubmitting(true)
     try {
-      const res = await fetch('/api/sessions/clear-all', { method: 'POST' })
-      if (!res.ok) throw new Error(String(res.status))
+      await apiRequest<unknown>('/api/sessions/clear-all', { method: 'POST' })
       onCleared?.()
     } catch {
       toast.error('清空会话失败')
     } finally {
       setSubmitting(false)
       setConfirmOpen(false)
-      void loadSessions('refresh')
+      refreshSessions()
     }
   }
 
@@ -124,15 +120,13 @@ export function SessionsPane({ onCleared }: SessionsPaneProps) {
     setConcurrencyError(null)
     setConcurrencySaved(false)
     try {
-      const res = await fetch(CONCURRENCY_URL, {
+      const data = await apiRequest<AnalysisConcurrency>(CONCURRENCY_URL, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value: parsed }),
       })
-      if (!res.ok) throw new Error(String(res.status))
-      const data = (await res.json()) as AnalysisConcurrency
       setConcurrency(data)
-      setConcurrencyInput(String(data.value))
+      setConcurrencyDraft(null)
       setConcurrencySaved(true)
     } catch {
       setConcurrencyError('保存失败')
@@ -146,14 +140,14 @@ export function SessionsPane({ onCleared }: SessionsPaneProps) {
     return (
       <div data-testid="sessions-pane-error" className="py-6 text-sm space-y-3" style={{ color: 'var(--text-tertiary)' }}>
         <p>会话列表加载失败</p>
-        <Button data-testid="sessions-retry" size="sm" variant="outline" onClick={() => void loadSessions()}>
+        <Button data-testid="sessions-retry" size="sm" variant="outline" onClick={() => reloadSessions()}>
           重试
         </Button>
       </div>
     )
   }
 
-  if (status === 'loading') {
+  if (status === 'idle' || status === 'loading') {
     return <div className="py-6 text-sm" style={{ color: 'var(--text-tertiary)' }}>会话列表加载中…</div>
   }
 
@@ -172,7 +166,7 @@ export function SessionsPane({ onCleared }: SessionsPaneProps) {
           选股批量、自动池、研报触发与事件条目共用此上限；超出部分排队。保存后立即生效。
         </p>
 
-        {concurrencyStatus === 'loading' && (
+        {(concurrencyStatus === 'idle' || concurrencyStatus === 'loading') && (
           <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>并发设置加载中…</p>
         )}
 
@@ -183,7 +177,7 @@ export function SessionsPane({ onCleared }: SessionsPaneProps) {
             style={{ color: 'var(--status-error-default)' }}
           >
             <span>并发设置加载失败</span>
-            <Button size="sm" variant="outline" data-testid="sessions-concurrency-retry" onClick={() => void loadConcurrency()}>
+            <Button size="sm" variant="outline" data-testid="sessions-concurrency-retry" onClick={() => reloadConcurrency()}>
               重试
             </Button>
           </div>
@@ -203,7 +197,7 @@ export function SessionsPane({ onCleared }: SessionsPaneProps) {
                   value={concurrencyInput}
                   data-testid="sessions-concurrency-input"
                   onChange={(e) => {
-                    setConcurrencyInput(e.target.value)
+                    setConcurrencyDraft(e.target.value)
                     setConcurrencySaved(false)
                     setConcurrencyError(null)
                   }}

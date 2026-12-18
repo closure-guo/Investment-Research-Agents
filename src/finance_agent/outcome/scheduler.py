@@ -51,6 +51,7 @@ paper 仿真执行(add-execution-chain-driver):工作日 16:10 触发 ``run_exec
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import time
@@ -101,6 +102,10 @@ from finance_agent.outcome.ops.jobs import (
     JobAlreadyRunning,
     run_job,
 )
+from finance_agent.outcome.ops.jobspec import (
+    JobSpec,
+    scheduled_specs_by_register_order,
+)
 from finance_agent.outcome.ops.model import finish_job_run, get_cohort_settings
 from finance_agent.outcome.regime.job import run_regime_daily
 from finance_agent.outcome.track_record.job import settle_open_predictions
@@ -114,6 +119,46 @@ from finance_agent.screening.pool_analysis import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 任务函数导入保留为模块级名字：既有测试 patch("...scheduler.<func>") 依赖该名字；
+# JobSpec wrapper 调用期从 globals() 取 resolver，因此打桩在该时点生效。
+_RESOLVER_EXPORTS = (
+    run_foreign_broker_news_daily,
+    ingest_inbox,
+    run_forecasts_daily,
+    run_ratings_daily,
+    run_reports_daily,
+    run_market_snapshot_batch,
+    run_paper_settle_daily,
+    run_paper_settle_microcap,
+    run_execution_daily,
+    run_execution_microcap,
+    run_factor_builtin_register,
+    run_factor_diagnostics,
+    run_factor_harvest_until_drained,
+    run_factor_decay_monitor,
+    run_factor_proposal_monthly,
+    run_factor_revival,
+    run_memory_extract_monthly,
+    run_analyst_claim_settle_daily,
+    run_cohort_batch,
+    run_daily_brief,
+    run_cb_daily,
+    run_earnings_fetch_daily,
+    run_earnings_triage_daily,
+    run_event_settle_daily,
+    run_regime_daily,
+    settle_open_predictions,
+    persist_metrics_snapshot,
+    run_daily_marking,
+    integrity_check,
+    run_l2_forward_scorecard,
+    run_microcap_lane,
+    run_screening_daily,
+    run_pool_analysis_daily,
+    run_pool_analysis_microcap_daily,
+)
+
 
 _MAX_ATTEMPTS = 3
 
@@ -195,315 +240,33 @@ def _mark_retries(outcome: dict[str, Any] | None) -> None:
         logger.exception("job_runs 重试计数落库失败 run_id=%s", run_id)
 
 
-def _snapshot_job() -> None:
-    """add-market-snapshot：全市场行情快照日批（15:31，收盘后；次日开盘前可读）。"""
-    _with_retry("market_snapshot_daily", "market snapshot", run_market_snapshot_batch)
+def _make_job_wrapper(spec: JobSpec):
+    """按 JobSpec 生成调度器 job wrapper。
 
-
-def _regime_daily_job() -> None:
-    """add-crowding-regime-positioning：拥挤度指标日批（15:35，快照之后、选股之前）。
-
-    读快照库 + 一次 spot 抓取（流通市值）→ 四指标 + 历史分位落 ``regime.db``；
-    快照不可用/caps 缺失 → 返回跳过摘要（job 记 ok，原因码入摘要），不产伪行。
+    resolver 在**调用期**从本模块 globals 解析（不静态捕获函数对象），保留既有
+    ``patch("finance_agent.outcome.scheduler.<func>")`` 测试缝；``post_step`` 失败
+    只 WARN，不影响主任务历史。
     """
-    _with_retry("regime_daily", "regime daily", run_regime_daily)
 
-
-def _screening_job() -> None:
-    """add-screening-batch-scheduling：选股日批（15:40，快照之后、因子监控之前）。
-
-    快照 15:31 先落库，选股据此跑 L1→L2→L3 产出精选池；批次 failed 时任务上抛
-    （run_job 记 failed），运维界面可见。快照缺失时快照守卫 fail loud，不产残缺池。
-    """
-    _with_retry("screening_daily", "screening batch", run_screening_daily)
-
-
-def _factor_monitor_job() -> None:
-    """add-factor-library-and-monitor：因子衰减监控日批（15:45，快照之后）。
-
-    快照 15:31 先落库，监控据此构造面板记录上一交易日 IC 并判定滚动降级；
-    job 幂等（同日重跑覆盖同一 ``(factor, date)``），重试安全。
-    """
-    _with_retry("factor_decay_monitor", "factor decay monitor", run_factor_decay_monitor)
-
-
-def _factor_builtin_register_job() -> None:
-    """wire-builtin-factor-registration：内置因子注册日批（15:50，快照与因子监控之后）。
-
-    存在性幂等（已注册条目跳过，含 retired 不回填）；缺失条目以快照面板过五道闸；
-    面板不可得上抛（run_job 记 failed）。注册本身零 LLM 调用。
-    """
-    _with_retry("factor_builtin_register", "factor builtin register", run_factor_builtin_register)
-
-
-def _factor_harvest_job() -> None:
-    """add-factor-harvest-bridge：因子收割日批（每天 15:55，内置注册之后、结算链之前）。
-
-    RD-Agent 候选 → LLM 转译 → 翻译器 → 同一五道闸；**内部串行多批直到清空待处理**
-    （每批 ≤60，闸③ BH-FDR 的 K≤100 分辨率不变，批间是独立检验家族）；
-    ``max_batches`` 兜底防无限拉长。无新候选零摘要（非错误）；
-    网关/面板不可得上抛（run_job 记 failed，下次重试；state 幂等不重复消费）。
-    """
-    _with_retry("factor_harvest_daily", "factor harvest daily", run_factor_harvest_until_drained)
-
-
-def _factor_diagnostics_job() -> None:
-    """add-factor-diagnostics-batch：因子诊断读数日批（17:15，收割之后、cohort 之前）。
-
-    风格暴露/单调性读数生产移出 HTTP 详情路径（生产实测请求内现算 500 日面板把
-    详情拖成数十分钟）。增量待算（读数缺失或 as_of 落后）+ 按需面板 + 逐因子失败
-    隔离；快照无新交易日 → 零面板构建近零成本。批内失败不上抛（作业记 ok）。
-    """
-    _with_retry("factor_diagnostics_daily", "factor diagnostics daily", run_factor_diagnostics)
-
-
-def _l2_forward_scorecard_job() -> None:
-    """add-l2-forward-scorecard：L2 前向记账日批（17:20，诊断之后、cohort 之前）。
-
-    只读快照前复权收盘 + 分布/记账表，零 LLM；逐日回补最近 25 个交易日的
-    h=1/5/20。单日异常上抛（run_job 记 failed），下次重试回补。
-    """
-    _with_retry(
-        "l2_forward_scorecard_daily",
-        "l2 forward scorecard daily",
-        run_l2_forward_scorecard,
-    )
-
-
-def _settle_job() -> None:
-    _with_retry("decision_settle_daily", "prediction settle", settle_open_predictions)
-
-
-def _earnings_fetch_job() -> None:
-    """add-event-driven-lane：业绩预告抓取日批（16:05，判定之后、仿真执行之前）。
-
-    东财业绩预告按报告期幂等落库（窗口 EVENTS_FETCH_PERIODS，首跑回填近一年）；
-    抓取失败上抛 → ``run_job`` 记 failed + 原因（不以零条新增冒充成功）。
-    """
-    _with_retry("earnings_fetch_daily", "earnings fetch daily", run_earnings_fetch_daily)
-
-
-def _earnings_triage_job() -> None:
-    """add-event-driven-lane：预告分诊日批（16:15，抓取之后、paper 结算之前）。
-
-    扫未分诊（``available_at <= 当日``，时点截断）→ LLM 分诊（单条失败降级 in_line
-    不阻断批次）→ 构建事件观察清单；零未分诊记录时零 LLM 调用。
-    """
-    _with_retry("earnings_triage_daily", "earnings triage daily", run_earnings_triage_daily)
-
-
-def _event_settle_job() -> None:
-    """add-event-driven-lane：事件记账结算日批（16:25，paper 结算之后、盯市之前）。
-
-    入场（公告日次一交易日开盘；停牌/一字板顺延留痕）+ 到期结算（参考价缺失保持
-    open + 留痕重试，MUST NOT 折算 0）；两步摘要入运行历史。
-    """
-    _with_retry("event_settle_daily", "event settle daily", run_event_settle_daily)
-
-
-def _paper_execute_job() -> None:
-    """add-execution-chain-driver：执行链日批（16:10，settle 之后、paper 结算之前）。
-
-    决策 → 信号 → 组合目标 → 门禁 → paper 下单（决策日次一交易日开盘口径）；
-    快照库为空时返回跳过摘要（job 记 ok），信号顺延至下一交易日。
-    """
-    _with_retry("paper_execute_daily", "paper execute", run_execution_daily)
-
-
-def _paper_execute_microcap_job() -> None:
-    """add-microcap-lane-analysis：小票账本执行日批（16:12，主档执行之后、预告分诊之前）。
-
-    ``run_execution_microcap``：与主档差异仅三处——lane='microcap'、单票上限 5%、
-    滑点档 +1；写第二账本（独立库），其余语义（次一交易日开盘 / 幂等 / 快照守卫 /
-    regime）与主档一致，经同一 ``_with_retry`` 入口（单飞锁 + 运行历史 + 3 次退避）。
-    """
-    _with_retry("paper_execute_microcap", "paper execute microcap", run_execution_microcap)
-
-
-def _paper_settle_job() -> None:
-    """add-paper-broker：paper 仿真账户日结算（16:20，settle 之后、marking 之前）。
-
-    读快照库最新交易日收盘价 mark 持仓 → paper_equity 曲线（幂等 upsert）；
-    快照库为空时返回跳过摘要（job 记 ok），持仓缺价时抛错走重试。
-    """
-    _with_retry("paper_settle_daily", "paper settle", run_paper_settle_daily)
-
-
-def _auto_pool_analysis_job() -> None:
-    """add-auto-pool-analysis-daily-brief：自动选股分析（16:22）。
-
-    读当日成功精选池 → 时效性校验 → 建会话并入 AnalyzeQueue；任务只等待入队，
-    不等待分析完成。空池/过期池显式 skipped，不消费 LLM、不建会话。
-    """
-    _with_retry("auto_pool_analysis_daily", "auto pool analysis", run_pool_analysis_daily)
-
-
-def _paper_settle_microcap_job() -> None:
-    """add-microcap-lane-analysis：小票账本结算日批（16:24，自动选股分析之后、事件结算之前）。
-
-    ``run_paper_settle_microcap``：与主档同口径读快照收盘价 mark 持仓，写独立库
-    ``paper_equity``；快照库为空时返回跳过摘要（job 记 ok），与主档 paper 结算互不依赖。
-    """
-    _with_retry("paper_settle_microcap", "paper settle microcap", run_paper_settle_microcap)
-
-
-def _marking_job() -> None:
-    """add-track-record-stage-b：每日盯市 + 净值曲线（16:30，settle 之后）。"""
-    _with_retry("daily_marking", "daily marking", run_daily_marking)
-
-
-def _metrics_job() -> None:
-    """add-track-record-stage-b：指标快照重算（16:35）。"""
-    _with_retry("metrics_snapshot", "metrics snapshot", persist_metrics_snapshot)
-
-
-def _integrity_job() -> None:
-    """add-track-record-stage-c：快照哈希完整性校验（16:40，篡改告警）。"""
-    _with_retry("integrity_check", "integrity check", integrity_check)
-
-
-def _microcap_lane_job() -> None:
-    """add-microcap-lane-guardrails：小票通道日批（16:45，完整性校验之后、cohort 之前）。
-
-    独立档位（流动性下限 1000 万）跑同一 L1→L2→L3 链 → ``pool='microcap'`` 批次行 +
-    前置门禁记录字段（退市池就绪 / regime 新鲜）；批次 failed 上抛（run_job 记 failed）。
-    **v1 不接执行链、不产生订单**（observation_only）。
-    """
-    _with_retry("microcap_screening_daily", "microcap screening daily", run_microcap_lane)
-
-
-def _auto_pool_analysis_microcap_job() -> None:
-    """add-microcap-lane-analysis：小票池自动分析日批（16:47，小票通道之后、转债之前）。
-
-    ``run_pool_analysis_microcap_daily``：读当日成功 microcap 池 → 时效性校验 →
-    建会话并入 AnalyzeQueue（跨池去重）；任务只等待入队，不等待分析完成。
-    """
-    _with_retry(
-        "auto_pool_analysis_microcap",
-        "auto pool analysis microcap",
-        run_pool_analysis_microcap_daily,
-    )
-
-
-def _cb_daily_job() -> None:
-    """add-convertible-bond-coverage：转债日批（16:50，小票通道之后、cohort 之前）。
-
-    标的/行情/强赎/下修落库 → 条款事件入观察清单（``source=cbb``，规则化标注，零 LLM）；
-    核心源失败上抛（run_job 记 failed + 原因），次要源失败记摘要留痕不阻断。
-    **仅观察通道**：不接执行链、不产生订单。
-    """
-    _with_retry("cb_daily", "cb daily", run_cb_daily)
-
-
-def _research_reports_job() -> None:
-    """add-research-report-dataplane：五类研报元数据日批（16:52，收盘后）。
-
-    东财 reportapi 按发布日窗口增量（全市场），新浪计数交叉/降级记录，
-    分析师档案随批重建；单类失败记 degraded，全部失败记 failed，不阻断兄弟 job。
-    """
-    _with_retry("research_reports_daily", "research reports", run_reports_daily)
-
-
-def _rating_changes_job() -> None:
-    """add-research-report-dataplane：巨潮评级变动日批（16:54，按日全市场）。"""
-    _with_retry("rating_changes_daily", "rating changes", run_ratings_daily)
-
-
-def _earnings_forecasts_job() -> None:
-    """add-research-report-dataplane：全市场一致预期快照日批（16:56，一次约 2887 只）。"""
-    _with_retry("earnings_forecasts_daily", "earnings forecasts", run_forecasts_daily)
-
-
-def _research_report_inbox_job() -> None:
-    """add-research-report-dataplane：投喂目录扫描（16:58，个人研究自用）。
-
-    扫描 ``RESEARCH_REPORT_INBOX_DIR`` 下的 PDF → 全文解析入库（文件哈希幂等）；
-    无文件为空态，解析失败记 degraded/failed，不阻断其他 job。
-    抽取完成后按开关触发关联标的分析（add-report-triggered-analysis；默认关闭）。
-    """
-    _with_retry("research_report_inbox_daily", "research report inbox", ingest_inbox)
-    try:
-        from finance_agent.api import submit_report_trigger_batch
-
-        submit_report_trigger_batch()
-    except Exception as exc:  # noqa: BLE001 - 触发失败不得使投喂 job 失败
-        logger.warning("研报触发分析批次失败（投喂结果不受影响）: %s", exc)
-
-
-def _analyst_claim_settle_job() -> None:
-    """add-analyst-ex-post-verification：分析师主张结算（17:00）。
-
-    生成评级/EPS/目标价事件 → 结算到期主张 → 落当日分桶记分卡；零 LLM。
-    单条结算失败保持 pending 次日重试（job degraded），生成阶段失败记 failed。
-    """
-    _with_retry(
-        "analyst_claim_settle_daily",
-        "analyst claim settle daily",
-        run_analyst_claim_settle_daily,
-    )
-
-
-def _foreign_broker_news_job() -> None:
-    """add-foreign-broker-sentiment：外资二手快讯日批（17:05）。
-
-    抓取配置源 → 关键字过滤 → 事件抽取 → 落库；无源为空态，单源失败降级。
-    v1 只读观测，不进入任何分析师上下文或决策路径。
-    """
-    _with_retry(
-        "foreign_broker_news_daily",
-        "foreign broker news",
-        run_foreign_broker_news_daily,
-    )
-
-
-def _factor_revival_job() -> None:
-    """add-rejected-factor-revival：拒绝池复苏日批（17:10，外资快讯之后、诊断之前）。
-
-    零 LLM：rejected 行滚动 |ICIR| 越复苏静默线（=闸②同值 ``MIN_ABS_ICIR``）且
-    冷却期外者，经外部导入同一路径重过五道闸；过闸=新行入库（rejected 保持终态），
-    再拒=re_rejected 事件重置冷却。无候选零摘要零面板（job 记 ok）；面板不可得
-    上抛（run_job 记 failed）。
-    """
-    _with_retry("factor_revival_daily", "factor revival daily", run_factor_revival)
-
-
-def _daily_brief_job() -> None:
-    """add-auto-pool-analysis-daily-brief：每日 LLM 运营汇报（20:30）。
-
-    汇总当日选股/分析/观点/执行/因子/失败任务事实 → ``purpose=daily_brief`` 生成
-    Markdown → 落 ``daily_briefs`` 与 ``reports/daily-brief-YYYY-MM-DD.md``；LLM
-    失败写确定性降级摘要并上抛，经 ``run_job`` 记 failed 并退避重试。
-    """
-    _with_retry("daily_brief_daily", "daily brief", run_daily_brief)
-
-
-def _cohort_job() -> None:
-    """add-forward-paper-trading-cohort：探班池盘后跑批（时刻取自 ops_config）。
-
-    开关已在 ``run_job`` 判过(关闭 → 记 ``skipped-disabled``、不走到这里);开启时
-    无参调用 ``run_cohort_batch``——runner 内保留同源门控作双保险,任何调用方都
-    不得绕过开关。
-    """
-    _with_retry("cohort_batch", "cohort batch", run_cohort_batch)
-
-
-def _memory_extract_job() -> None:
-    """add-monthly-batch-scheduling：语义记忆月批提炼（每月 1 日 09:00 Asia/Shanghai）。
-
-    已结算决策近窗口 → 提炼（LLM 优先/规则兜底）→ 候选态落库（未确认不注入）；
-    提炼入口自身容错（缺库/LLM 失败均有既有降级语义），真实故障经 run_job
-    记 failed 并退避重试。
-    """
-    _with_retry("memory_extract_monthly", "memory extract monthly", run_memory_extract_monthly)
-
-
-def _factor_proposal_job() -> None:
-    """add-monthly-batch-scheduling：因子提案月批（每月 1 日 10:00 Asia/Shanghai）。
-
-    快照面板 → LLM 跨桶提案批 → 逐条五道闸准入（过闸入库/未过留事件史）；网关
-    不可用或面板不可得 → 上抛，run_job 记 failed 如实（月批可重试，不静默）。
-    """
-    _with_retry("factor_proposal_monthly", "factor proposal monthly", run_factor_proposal_monthly)
+    def _job() -> None:
+        target = globals()[spec.resolver]
+        _with_retry(spec.id, spec.log_label, target)
+        if spec.post_step:
+            module_name, _, func_name = spec.post_step.partition(":")
+            try:
+                module = importlib.import_module(module_name)
+                getattr(module, func_name)()
+            except Exception as exc:  # noqa: BLE001 - 触发失败不得使投喂 job 失败
+                logger.warning("研报触发分析批次失败（投喂结果不受影响）: %s", exc)
+
+    _job.__name__ = f"_job_{spec.id}"
+    _job.__qualname__ = _job.__name__
+    return _job
+
+
+_JOB_WRAPPERS: dict[str, Callable[[], None]] = {
+    spec.id: _make_job_wrapper(spec) for spec in scheduled_specs_by_register_order()
+}
 
 
 def _cron_from_spec(spec: dict[str, Any]) -> CronTrigger:
@@ -560,306 +323,16 @@ def start_scheduler() -> BackgroundScheduler | None:
             replace_existing=True,
             **_JOB_MISFIRE_KW,
         )
-    # add-market-snapshot：行情快照日批（15:31）先跑——结算/盯市链（16:00 起）
-    # 与快照解耦，互不阻塞；job 幂等（同日重跑不二次复权）。
-    scheduler.add_job(
-        _snapshot_job,
-        _cron_for("market_snapshot_daily"),
-        id="market_snapshot_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-crowding-regime-positioning：拥挤度日批（15:35）——快照（15:31）之后、
-    # 选股（15:40）之前；读快照库 + 一次 spot 抓取（流通市值），零 LLM 调用；
-    # 快照/caps 不可用返回跳过摘要（job 记 ok），不产伪行。
-    scheduler.add_job(
-        _regime_daily_job,
-        _cron_for("regime_daily"),
-        id="regime_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-screening-batch-scheduling：选股日批（15:40）——快照（15:31）之后、
-    # 因子监控（15:45）与结算链（16:00 起）之前；读快照库，L3 走 quick LLM。
-    scheduler.add_job(
-        _screening_job,
-        _cron_for("screening_daily"),
-        id="screening_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-factor-library-and-monitor：因子衰减监控（15:45）——快照（15:31）之后、
-    # 结算链（16:00 起）之前；读快照库 + 因子库，无 LLM 调用。
-    scheduler.add_job(
-        _factor_monitor_job,
-        _cron_for("factor_decay_monitor"),
-        id="factor_decay_monitor",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # wire-builtin-factor-registration：内置因子注册（15:50）——快照（15:31）与因子
-    # 衰减监控（15:45）之后、结算链之前；存在性幂等，库空/缺条目时次日自愈。
-    scheduler.add_job(
-        _factor_builtin_register_job,
-        _cron_for("factor_builtin_register"),
-        id="factor_builtin_register",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-factor-harvest-bridge：因子收割日批（15:55）——RD-Agent 候选转译过闸；
-    # 排在内置注册（15:50）之后、结算链（16:00 起）之前，不争 LLM 网关。
-    scheduler.add_job(
-        _factor_harvest_job,
-        _cron_for("factor_harvest_daily"),
-        id="factor_harvest_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    scheduler.add_job(
-        _settle_job,
-        _cron_for("decision_settle_daily"),
-        id="decision_settle_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-event-driven-lane：业绩预告抓取（16:05）——判定（16:00）之后、仿真执行
-    # （16:10）之前；幂等 upsert，失败上抛记 failed。
-    scheduler.add_job(
-        _earnings_fetch_job,
-        _cron_for("earnings_fetch_daily"),
-        id="earnings_fetch_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-execution-chain-driver：执行链日批（16:10）——决策 → 信号 → 目标 →
-    # 门禁 → paper 下单；排在 paper 结算（16:20）之前，当日成交当日入账。
-    scheduler.add_job(
-        _paper_execute_job,
-        _cron_for("paper_execute_daily"),
-        id="paper_execute_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-microcap-lane-analysis：小票账本执行（16:12）——主档执行（16:10）之后、
-    # 预告分诊（16:15）之前；lane='microcap' + 单票上限 5% + 滑点档 +1，写第二账本
-    # （独立库），与主档执行链互不依赖。
-    scheduler.add_job(
-        _paper_execute_microcap_job,
-        _cron_for("paper_execute_microcap"),
-        id="paper_execute_microcap",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-event-driven-lane：预告分诊（16:15）——抓取（16:05）之后、paper 结算（16:20）
-    # 之前；未分诊为空时零 LLM 调用。
-    scheduler.add_job(
-        _earnings_triage_job,
-        _cron_for("earnings_triage_daily"),
-        id="earnings_triage_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-paper-broker：paper 仿真账户日结算（16:20）——快照收盘价 mark 持仓；
-    # 排在 decision settle（16:00）与 daily marking（16:30）之间，三条链互不依赖。
-    scheduler.add_job(
-        _paper_settle_job,
-        _cron_for("paper_settle_daily"),
-        id="paper_settle_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-auto-pool-analysis-daily-brief：自动选股分析（16:22）——选股 15:40 完成、
-    # paper 结算 16:20 之后；只建会话并入队，分析在 AnalyzeQueue 后台执行。
-    scheduler.add_job(
-        _auto_pool_analysis_job,
-        _cron_for("auto_pool_analysis_daily"),
-        id="auto_pool_analysis_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-microcap-lane-analysis：小票账本结算（16:24）——自动选股分析（16:22）之后、
-    # 事件结算（16:25）之前；与主档同口径 mark 持仓，写独立库 paper_equity。
-    scheduler.add_job(
-        _paper_settle_microcap_job,
-        _cron_for("paper_settle_microcap"),
-        id="paper_settle_microcap",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-event-driven-lane：事件结算（16:25）——paper 结算之后、盯市（16:30）之前；
-    # 记账入场（T+1 开盘口径）+ 到期结算（参考价缺失保持 open + 留痕）。
-    scheduler.add_job(
-        _event_settle_job,
-        _cron_for("event_settle_daily"),
-        id="event_settle_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # stage-b：先结算（16:00）再盯市（16:30）——已结算观点不再盯市；
-    # 指标快照（16:35）独立任务，可手动重算
-    scheduler.add_job(
-        _marking_job,
-        _cron_for("daily_marking"),
-        id="daily_marking",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    scheduler.add_job(
-        _metrics_job,
-        _cron_for("metrics_snapshot"),
-        id="metrics_snapshot",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # stage-c：完整性校验（16:40）——快照哈希逐条比对，篡改写审计并告警
-    scheduler.add_job(
-        _integrity_job,
-        _cron_for("integrity_check"),
-        id="integrity_check",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-microcap-lane-guardrails：小票通道日批（16:45）——完整性校验（16:40）之后、
-    # cohort（18:00）之前；独立档位 + 前置门禁（observation_only，不产生订单）。
-    scheduler.add_job(
-        _microcap_lane_job,
-        _cron_for("microcap_screening_daily"),
-        id="microcap_screening_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-microcap-lane-analysis：小票池自动分析（16:47）——小票通道批次（16:45）之后、
-    # 转债日批（16:50）之前；读当日 microcap 池建会话并入 AnalyzeQueue（跨池去重）。
-    scheduler.add_job(
-        _auto_pool_analysis_microcap_job,
-        _cron_for("auto_pool_analysis_microcap"),
-        id="auto_pool_analysis_microcap",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-convertible-bond-coverage：转债日批（16:50）——小票通道（16:45）之后、
-    # cohort（18:00）之前；标的/行情/强赎/下修落库 + 条款事件入观察清单（零 LLM，
-    # 仅观察通道：不接执行链、不产生订单）。
-    scheduler.add_job(
-        _cb_daily_job,
-        _cron_for("cb_daily"),
-        id="cb_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-research-report-dataplane：研报数据面三 job（16:52/16:54/16:56）——转债
-    # 日批（16:50）之后、cohort（18:00）之前；只落元数据（不碰全文），互不阻塞，
-    # 单 job 失败只影响自己的运行记录。
-    scheduler.add_job(
-        _research_reports_job,
-        _cron_for("research_reports_daily"),
-        id="research_reports_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    scheduler.add_job(
-        _rating_changes_job,
-        _cron_for("rating_changes_daily"),
-        id="rating_changes_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    scheduler.add_job(
-        _earnings_forecasts_job,
-        _cron_for("earnings_forecasts_daily"),
-        id="earnings_forecasts_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # 研报投喂（个人研究自用）：16:58——扫描投喂目录 PDF，全文解析入库。
-    scheduler.add_job(
-        _research_report_inbox_job,
-        _cron_for("research_report_inbox_daily"),
-        id="research_report_inbox_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-analyst-ex-post-verification：分析师主张结算（17:00）——研报数据面
-    # （16:52–16:56）之后、cohort（18:00）之前；零 LLM，只读行情快照与指数收盘。
-    scheduler.add_job(
-        _analyst_claim_settle_job,
-        _cron_for("analyst_claim_settle_daily"),
-        id="analyst_claim_settle_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-foreign-broker-sentiment：外资二手快讯（17:05）——分析师结算之后、
-    # cohort 之前；只读观测，无源为空态。
-    scheduler.add_job(
-        _foreign_broker_news_job,
-        _cron_for("foreign_broker_news_daily"),
-        id="foreign_broker_news_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-rejected-factor-revival：拒绝池复苏日批（17:10）——外资快讯（17:05）之后、
-    # 诊断（17:15）之前；零 LLM，仅存在可复苏候选时构建准入面板；无候选零摘要。
-    scheduler.add_job(
-        _factor_revival_job,
-        _cron_for("factor_revival_daily"),
-        id="factor_revival_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-factor-diagnostics-batch：因子诊断读数日批（17:15）——外资快讯（17:05）
-    # 之后、cohort 之前；读数生产移出 HTTP 详情路径，详情接口纯读库。
-    scheduler.add_job(
-        _factor_diagnostics_job,
-        _cron_for("factor_diagnostics_daily"),
-        id="factor_diagnostics_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-l2-forward-scorecard：L2 前向记账（17:20）——诊断（17:15）之后、
-    # cohort 之前；只读快照 + 分布表，逐日回补 h=1/5/20。
-    scheduler.add_job(
-        _l2_forward_scorecard_job,
-        _cron_for("l2_forward_scorecard_daily"),
-        id="l2_forward_scorecard_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-monthly-batch-scheduling：两月批任务（每月 1 日 09:00 记忆提炼 / 10:00
-    # 因子提案）——盘前错峰，互不竞争 LLM 网关；排期与日批链（15:31 起）也错开。
-    # 注册位置在 cohort 之前（cohort 仍是末位注册，既有断言不变）。
-    scheduler.add_job(
-        _memory_extract_job,
-        _cron_for("memory_extract_monthly"),
-        id="memory_extract_monthly",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    scheduler.add_job(
-        _factor_proposal_job,
-        _cron_for("factor_proposal_monthly"),
-        id="factor_proposal_monthly",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # Δ3：cohort 盘后跑批（默认 18:00，晚于结算链路，避免与日批争资源）。
-    # 注意：本 job 的**时刻**来自 ops_config（界面可改，改后 reschedule_cohort 即时
-    # 生效），**跑不跑**由 run_job 在调用前按同一份配置判定。
-    scheduler.add_job(
-        _cohort_job,
-        _cron_for("cohort_batch"),
-        id="cohort_batch",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
-    # add-auto-pool-analysis-daily-brief：每日 LLM 运营汇报（20:30）——cohort 之后，
-    # 给自动选股分析留出完成时间；失败写降级摘要并记 failed。
-    scheduler.add_job(
-        _daily_brief_job,
-        _cron_for("daily_brief_daily"),
-        id="daily_brief_daily",
-        replace_existing=True,
-        **_JOB_MISFIRE_KW,
-    )
+    # 注册顺序由 JobSpec.register_order 决定（展示顺序 JOB_IDS 独立）；wrapper
+    # 调用期从模块 globals 解析任务函数，保留既有 patch 缝。
+    for spec in scheduled_specs_by_register_order():
+        scheduler.add_job(
+            _JOB_WRAPPERS[spec.id],
+            _cron_for(spec.id),
+            id=spec.id,
+            replace_existing=True,
+            **_JOB_MISFIRE_KW,
+        )
     scheduler.start()
     _scheduler = scheduler
     logger.info(

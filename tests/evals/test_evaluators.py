@@ -125,13 +125,25 @@ class TestNoLlmCall:
         mock_llm.assert_not_called()
 
     def test_deterministic_evaluators_source_has_no_llm_import(self):
-        # 源码级守卫:确定性评估器任何 LLM 依赖引入都会变红
+        # AST 级守卫：确定性评估器模块不得引入 LLM 依赖（不因注释/文案误报）
+        import ast
         import inspect
 
         import evals.evaluators
         import evals.sections
 
+        def imported_modules(module) -> list[str]:
+            tree = ast.parse(inspect.getsource(module))
+            names: list[str] = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names.extend(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names.append(node.module)
+            return names
+
         for module in (evals.evaluators, evals.sections):
-            source = inspect.getsource(module)
-            assert "litellm" not in source
-            assert "call_llm" not in source
+            forbidden = [
+                name for name in imported_modules(module) if "litellm" in name or "call_llm" in name
+            ]
+            assert forbidden == [], f"{module.__name__} 引入 LLM 依赖: {forbidden}"

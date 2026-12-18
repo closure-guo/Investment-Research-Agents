@@ -328,7 +328,7 @@ describe('战绩页全页视图下的导航（bug 复现：新建会话应回聊
     await screen.findByTestId('track-record')
     fireEvent.click(screen.getByTestId('sidebar-new'))
     await waitFor(() => expect(window.location.pathname).toBe('/'))
-    expect(await screen.findByText('今天想研究什么？')).toBeTruthy()
+    await screen.findByText('今天想研究什么？')
   })
 })
 

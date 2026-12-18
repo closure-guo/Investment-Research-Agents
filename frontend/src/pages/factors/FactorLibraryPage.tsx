@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { AiBadge } from '../../components/AiBadge'
 import { PageShellB, type ShellTableColumn } from '../../components/shells/PageShellB'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/button'
 import type { StatusKey } from '../../design/tokens'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import { formatSessionTime } from '../../lib/format'
 import type { FactorDetail, FactorLastEvent, FactorListResponse, FactorRow } from '../../types'
 import { IcSeriesChart } from './IcSeriesChart'
@@ -232,30 +234,19 @@ function FactorStyleExposureBlock({ factorId, exposure }: {
 
 function FactorDetailPanel({ factorId }: { factorId: number }) {
   // null = 加载中；error = 取数失败（与「无 IC 记录」的空序列严格区分）
-  const [detail, setDetail] = useState<FactorDetail | null>(null)
-  const [error, setError] = useState(false)
-
-  const load = useCallback(async () => {
-    setError(false)
-    setDetail(null)
-    try {
-      const resp = await fetch(`/api/factors/${factorId}`)
-      if (!resp.ok) throw new Error(String(resp.status))
-      setDetail((await resp.json()) as FactorDetail)
-    } catch {
-      setError(true)
-    }
-  }, [factorId])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+  const { data: resourceDetail, status, reload } = useResource<FactorDetail>(
+    () => apiGet<FactorDetail>(`/api/factors/${factorId}`),
+    [factorId]
+  )
+  // 切因子/重试期间显示加载态（保持原「先清空 detail」的外观）
+  const detail = status === 'ready' ? resourceDetail : null
+  const error = status === 'error'
 
   if (error) {
     return (
       <div data-testid={`factor-detail-error-${factorId}`} className="flex items-center gap-2 text-sm text-foreground">
         详情加载失败
-        <Button variant="ghost" size="sm" data-testid={`factor-detail-retry-${factorId}`} onClick={() => { void load() }}>
+        <Button variant="ghost" size="sm" data-testid={`factor-detail-retry-${factorId}`} onClick={() => reload()}>
           重试
         </Button>
       </div>
@@ -331,27 +322,22 @@ function FactorDetailPanel({ factorId }: { factorId: number }) {
 
 export function FactorLibraryPage({ onBack }: { onBack: () => void }) {
   // null = 加载中；error = 取数失败（与「库空」空态严格区分）
-  const [rows, setRows] = useState<FactorRow[] | null>(null)
-  const [error, setError] = useState(false)
+  const {
+    data: resourceRows,
+    status: resourceStatus,
+    reload,
+  } = useResource<FactorRow[]>(
+    () =>
+      apiGet<FactorRow[]>('/api/factors', (raw) => {
+        const body = raw as FactorListResponse
+        return body.factors ?? []
+      }),
+    []
+  )
+  const rows = resourceStatus === 'ready' ? resourceRows : null
+  const error = resourceStatus === 'error'
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
-
-  const load = useCallback(async () => {
-    setError(false)
-    setRows(null)
-    try {
-      const resp = await fetch('/api/factors')
-      if (!resp.ok) throw new Error(String(resp.status))
-      const body = (await resp.json()) as FactorListResponse
-      setRows(body.factors ?? [])
-    } catch {
-      setError(true)
-    }
-  }, [])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   const tableRows = useMemo<FactorTableRow[]>(
     () => (rows ?? []).map(row => ({ ...row, id: String(row.id), factorId: row.id })),
@@ -390,7 +376,7 @@ export function FactorLibraryPage({ onBack }: { onBack: () => void }) {
         {error ? (
           <div data-testid="factors-error" className="flex items-center gap-2 px-6 py-8 text-sm text-foreground">
             因子库加载失败
-            <Button variant="ghost" size="sm" data-testid="factors-retry" onClick={() => { void load() }}>
+            <Button variant="ghost" size="sm" data-testid="factors-retry" onClick={() => reload()}>
               重试
             </Button>
           </div>

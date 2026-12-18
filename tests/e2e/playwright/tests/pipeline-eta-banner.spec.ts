@@ -41,27 +41,33 @@ test.describe('管线横幅关闭与动态 ETA（fix-pipeline-banner-and-eta）'
     const etaLocator = page.getByText(/已用时 \d+:\d{2} · 预计剩余 ~\d+:\d{2}/)
     await expect(etaLocator).toBeVisible({ timeout: 60_000 })
 
-    // 已用时长随时间递增：采样两次，第二次的秒数不小于第一次（stub 节点延迟 0.25s，
-    // 采样间隔 1.5s 保证跨过至少一个整秒）
+    // 已用时长随时间递增：采样两次，第二次的秒数必须严格大于第一次（stub 节点延迟 0.25s，
+    // 采样间隔 1.5s 保证跨过至少一个整秒；冻结计时器必须红）
     const readElapsed = async (): Promise<number> => {
       const text = (await etaLocator.textContent()) ?? ''
       const m = text.match(/已用时 (\d+):(\d{2})/)
       return m ? Number(m[1]) * 60 + Number(m[2]) : -1
     }
     const t1 = await readElapsed()
-    await page.waitForTimeout(1_500)
-    const t2 = await readElapsed()
     expect(t1).toBeGreaterThanOrEqual(0)
-    expect(t2).toBeGreaterThanOrEqual(t1)
+    await expect
+      .poll(readElapsed, { timeout: 5_000, intervals: [200, 500] })
+      .toBeGreaterThan(t1)
   })
 
-  test('2. node_start 驱动管线卡内容随节点推进（running 态可见）', async ({ page }) => {
-    // node_start 补发后，管线卡 content 在节点开始即更新为"{layer}: {desc}..."。
-    // 捕获任一"进行中"文案（带省略号），证明 agent 路径 node_start 已到达前端。
-    // （node_start 缺失的旧行为：content 只有"...✓"完成态与初始文案，无中间进行态）
-    await expect(
-      page.getByText(/Layer I|Layer II|PREP/).first(),
-    ).toBeVisible({ timeout: 60_000 })
+  test('2. 管线卡内容随节点事件推进（节点完成态可见）', async ({ page }) => {
+    // 节点事件（node_start → node_complete）驱动管线卡 content 渲染为"{layer}: {desc} ✓"。
+    // 注：agent 路径下 node_start 与 node_complete 同一 tick 下发，进行中 "..." 态仅瞬时可见；
+    // 因此断言稳定的节点完成态文案（而不是恒能匹配的 Layer 标签），并验证内容随节点推进变化。
+    const content = page.getByText(/(?:Layer I|Layer II|PREP|校验): .+ ✓/)
+    await expect(content.first()).toBeVisible({ timeout: 60_000 })
+    const first = await content.first().textContent()
+    await expect
+      .poll(async () => (await content.first().textContent()) ?? '', {
+        timeout: 30_000,
+        intervals: [500, 1_000],
+      })
+      .not.toBe(first)
   })
 
   test('3. 节点推进后思考横幅显式折叠为"思考已完成"', async ({ page }) => {

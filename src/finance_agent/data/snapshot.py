@@ -37,17 +37,17 @@ outcome/store.py 同款（WAL + busy_timeout 短连接，DB 路径在调用期�
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import sqlite3
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pandas as pd
+
+from finance_agent.data import market_clock
 
 # 三表 DDL 集中定义（幂等 CREATE IF NOT EXISTS；列名与 Global Constraints 逐字一致）。
 SNAPSHOT_DDL = """
@@ -971,23 +971,13 @@ def count_delisted_masters(db_path: str | Path | None = None) -> int:
 # ── 状态纯函数（T4）：D5 stale 判定（无 IO；API 端点/前端横幅的文案唯一来源）──
 
 _STALE_MESSAGE = "行情快照未更新"
-_EXPECTED_AFTER = time(18, 0)
-_BEIJING_TZ = ZoneInfo("Asia/Shanghai")
+_EXPECTED_AFTER = market_clock.SNAPSHOT_POLICY.stale_after
+_BEIJING_TZ = market_clock.BEIJING_TZ
 
 
 def _to_beijing(now: datetime | None) -> datetime:
-    """``now`` 归一到北京时区（评审修正）。
-
-    - ``None`` → 当前北京时间（``datetime.now(ZoneInfo("Asia/Shanghai"))``）；
-    - aware 输入 → ``astimezone`` 转北京（UTC 10:30 = 北京 18:30，D5 的 18:00
-      边界按北京时间判定）；
-    - naive 输入 → 视为已是北京时间本地墙钟（既有调用方惯例），不二次换算。
-    """
-    if now is None:
-        return datetime.now(_BEIJING_TZ)
-    if now.tzinfo is not None:
-        return now.astimezone(_BEIJING_TZ)
-    return now
+    """``now`` 归一到北京时区（委托 ``market_clock.to_beijing``）。"""
+    return market_clock.to_beijing(now)
 
 
 def compute_snapshot_status(meta: dict[str, str], now: datetime | None = None) -> dict[str, Any]:
@@ -1034,26 +1024,8 @@ def compute_snapshot_status(meta: dict[str, str], now: datetime | None = None) -
 
 
 def _expected_trade_date(raw_calendar: str | None, today: date) -> date:
-    """日历中 ``<= today`` 的最后一个交易日；无日历/不可解析 → 最近工作日（D5 退化）。"""
-    if raw_calendar:
-        try:
-            decoded = json.loads(raw_calendar)
-        except (TypeError, ValueError):
-            decoded = None
-        dates: list[date] = []
-        if isinstance(decoded, list):
-            for item in decoded:
-                try:
-                    dates.append(date.fromisoformat(str(item)))
-                except ValueError:
-                    continue
-        candidates = [d for d in dates if d <= today]
-        if candidates:
-            return max(candidates)
-    day = today
-    while day.weekday() >= 5:  # 周六/周日回退至最近工作日
-        day -= timedelta(days=1)
-    return day
+    """日历中 ``<= today`` 的最后一个交易日；无日历退化最近工作日（委托公共规则）。"""
+    return market_clock.expected_trade_date(raw_calendar, today)
 
 
 def _is_on_or_after(value: str, expected: date) -> bool:

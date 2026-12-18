@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
 import ReactECharts from 'echarts-for-react'
 import { getChartTheme } from '../../Charts'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 import type {
   RegimeAvailablePayload,
   RegimeHistoryRow,
@@ -197,33 +198,23 @@ function isValidAvailablePayload(payload: RegimeAvailablePayload): boolean {
 
 export function MarketRegimeCard() {
   // null = 加载中；failed = 取数/载荷畸形（与 available=false 的「未接入」空态严格区分）
-  const [data, setData] = useState<RegimePayload | null>(null)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let alive = true
-    fetch('/api/regime')
-      .then(resp => (resp.ok ? resp.json() : Promise.reject(new Error(String(resp.status)))))
-      .then((payload: RegimePayload) => {
-        if (!alive) return
+  const { data: resourceData, status } = useResource<RegimePayload>(
+    () =>
+      apiGet<RegimePayload>('/api/regime', (raw) => {
+        const payload = raw as RegimePayload
         // 畸形 200 体守卫：缺 available / 有记录但字段不全 → 失败态，不炸整页
         if (!payload || typeof payload.available !== 'boolean') {
-          setFailed(true)
-          return
+          throw new Error('invalid regime payload')
         }
         if (payload.available && !isValidAvailablePayload(payload)) {
-          setFailed(true)
-          return
+          throw new Error('invalid regime payload')
         }
-        setData(payload)
-      })
-      .catch(() => {
-        if (alive) setFailed(true)
-      })
-    return () => {
-      alive = false
-    }
-  }, [])
+        return payload
+      }),
+    []
+  )
+  const data = status === 'ready' ? resourceData : null
+  const failed = status === 'error'
 
   const available = data?.available === true ? data : null
   const stateMeta = available ? STATE_META[available.state] : null
@@ -235,8 +226,10 @@ export function MarketRegimeCard() {
     available.history.some(
       row => row.small_cap_share_pctile !== null || row.total_amount_pctile !== null
     )
-  const emptyText =
-    data && !data.available ? EMPTY_TEXT[data.reason] ?? EMPTY_TEXT.missing : null
+  const unavailable = data !== null && data.available === false ? data : null
+  const emptyText = unavailable
+    ? EMPTY_TEXT[unavailable.reason] ?? EMPTY_TEXT.missing
+    : null
 
   return (
     <div

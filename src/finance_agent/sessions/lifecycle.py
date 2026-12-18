@@ -1,11 +1,12 @@
-"""会话状态流转唯一 owner（C5：refactor-session-lifecycle-owner）。
+"""会话状态流转唯一 owner（C5：refactor-session-lifecycle-owner，收口：completion）。
 
 openspec session-streaming「状态流转单一 owner」：clarifying→running→终态的
-流转 SHALL 经本模块执行，api/pipeline 层 SHALL NOT 直接调用 session_store
-状态 setter 手写 transition（stream_registry 读状态做订阅恢复语义除外）。
+流转 SHALL 经本模块执行；除 session_store 与本模块外，任何模块 SHALL NOT 直接调用
+update_session_status / update_session_for_clarify（只读状态语义除外）。
 
 - ``begin_analysis``：create→chat→anchor→clarify→running→session_created 一段式
-  启动（screening_analyze / events_watchlist_analyze 双入口收编，消除 30 行逐行重复）
+  启动（所有立即启动分析入口收编；显式豁免 ReAct/quick 任务内出生、cohort 与
+  testing_seed）
 - ``mark_running / mark_complete / mark_failed / mark_interrupted``：终态流转统一入口
   （落库/事件/重试语义全部由 session_store 与 publish_terminal 承载，本模块不新增）
 - ``update_clarify``：clarify 对话环（focus/代码解析回写）的 owner 透传
@@ -40,11 +41,12 @@ def begin_analysis(
     stock_code: str = "",
     stock_name: str = "",
     session_type: str = "analysis",
+    source: str | None = None,
 ) -> str:
     """分析启动一段式：create(clarifying)→chat→anchor→clarify(running)→session_created。
 
-    双自动入口（screening_analyze / events_watchlist_analyze）的原逐行序列收编；
-    落库语义与事件形状不变。返回 session_id。
+    所有立即启动分析入口的单一实现；入口差异（标题/消息/代码/来源标注）经参数表达。
+    ``source`` 提供时写入 ``session_created`` 事件；落库语义与事件形状不变。返回 session_id。
     """
     session_id = create_session(
         stock_code="",
@@ -61,15 +63,15 @@ def begin_analysis(
         stock_name=stock_name,
         status="running",
     )
-    append_session_event(
-        session_id,
-        {
-            "type": "session_created",
-            "session_id": session_id,
-            "display_name": display_name,
-            "timestamp": _now_iso(),
-        },
-    )
+    event: dict[str, Any] = {
+        "type": "session_created",
+        "session_id": session_id,
+        "display_name": display_name,
+        "timestamp": _now_iso(),
+    }
+    if source:
+        event["source"] = source
+    append_session_event(session_id, event)
     return session_id
 
 

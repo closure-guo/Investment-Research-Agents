@@ -27,9 +27,9 @@ describe('ReportFileDrawer', () => {
 
   it('打开后自上而下仅列出 filePaths 已生成的可下载文件', () => {
     render(<ReportFileDrawer drawerMessage={baseMsg} onClose={() => {}} />)
-    expect(screen.getByTestId('export-drawer')).toBeTruthy()
-    expect(screen.getByText('贵州茅台_600519_x_report.docx')).toBeTruthy()
-    expect(screen.getByText('贵州茅台_600519_x_report.pdf')).toBeTruthy()
+    screen.getByTestId('export-drawer')
+    screen.getByText('贵州茅台_600519_x_report.docx')
+    screen.getByText('贵州茅台_600519_x_report.pdf')
     const pdfLink = screen.getByTestId('download-file-pdf')
     expect(pdfLink.getAttribute('href')).toBe('/api/files/贵州茅台_600519_x_report.pdf')
     expect(pdfLink.getAttribute('download')).toBe('贵州茅台_600519_x_report.pdf')
@@ -46,7 +46,7 @@ describe('ReportFileDrawer', () => {
 
   it('filePaths 为空时展示空态提示', () => {
     render(<ReportFileDrawer drawerMessage={{ ...baseMsg, filePaths: {} }} onClose={() => {}} />)
-    expect(screen.getByText('暂无已生成文件')).toBeTruthy()
+    screen.getByText('暂无已生成文件')
   })
 
   it('点击关闭按钮 / Esc / 遮罩可关闭', () => {
@@ -59,7 +59,7 @@ describe('ReportFileDrawer', () => {
   it('预览面板渲染 Markdown 正文', () => {
     render(<ReportFileDrawer drawerMessage={baseMsg} onClose={() => {}} />)
     fireEvent.click(screen.getByTestId('preview-open'))
-    expect(screen.getByTestId('drawer-preview')).toBeTruthy()
-    expect(screen.getByText('测试报告')).toBeTruthy()
+    screen.getByTestId('drawer-preview')
+    screen.getByText('测试报告')
   })
 })

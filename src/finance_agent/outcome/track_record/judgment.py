@@ -28,6 +28,9 @@ DEFAULT_NEUTRAL_BAND = 0.02
 BAND_FLOOR = 0.015
 BAND_VOL_MULTIPLIER = 0.5
 BAND_VOL_WINDOW_DAYS = 20
+# 波动率自适应中性带切点（update-outcome-band-volatility-scaled，2026-11-28 拍板）：
+# 仅切点后 DONE 的行计 band_settled；存量分类不回填。
+BAND_CUTOVER = "2026-11-28"
 # outcome 评估默认判定窗口（delta update-decision-settlement-contract；口径 metrics.md §1.9）
 DEFAULT_HORIZON_DAYS = int(os.getenv("OUTCOME_DEFAULT_HORIZON_DAYS", "20"))
 CLOSE_TIME_CUTOFF = "15:00"  # 归属日收盘切分：created_at 时间部分 < 此值 → 归属日收盘入场

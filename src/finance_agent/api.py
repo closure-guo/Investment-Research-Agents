@@ -86,6 +86,14 @@ from finance_agent.memory.semantic import (  # noqa: E402
 from finance_agent.models import HoldingsContext  # noqa: E402
 from finance_agent.pipeline_runner import PipelineRunner, build_layer_tree  # noqa: E402
 from finance_agent.screening import rules_config  # noqa: E402
+from finance_agent.screening.dispatch import (  # noqa: E402
+    DISPATCH_GRACE_DEFAULT_SECONDS,
+    POOL_DISPATCH_GRACE_ENV,
+    REPORT_TRIGGER_DISPATCH_GRACE_ENV,
+    report_dispatch_snapshot,
+    resolve_dispatch_grace,
+    run_dispatch_on_loop,
+)
 from finance_agent.screening.freshness import screening_freshness_removals  # noqa: E402
 from finance_agent.screening.pipeline import (  # noqa: E402
     latest_successful_pool,
@@ -112,7 +120,6 @@ from finance_agent.screening.store import (  # noqa: E402
 )
 from finance_agent.session_store import (  # noqa: E402
     append_chat,
-    append_session_event,
     clear_all_sessions,
     create_chat_session,
     create_session,
@@ -127,7 +134,6 @@ from finance_agent.session_store import (  # noqa: E402
     list_sessions,
     rename_session,
     session_stats,
-    set_pipeline_anchor,
     update_session_report,
     upsert_chat,
 )
@@ -236,32 +242,31 @@ from finance_agent.outcome.store import (  # noqa: E402
 )
 
 # predictions 战绩体系(add-track-record):全量观点记录取代 decision_log 写入
-from finance_agent.outcome.track_record import readout  # noqa: E402
-from finance_agent.outcome.track_record.baseline import same_window_baseline  # noqa: E402
 from finance_agent.outcome.track_record.calibration import calibration_table  # noqa: E402
 from finance_agent.outcome.track_record.ingest import (  # noqa: E402
     persist_prediction_from_accumulated,
 )
-from finance_agent.outcome.track_record.judgment import (  # noqa: E402
-    DEFAULT_HORIZON_DAYS,
-)
 from finance_agent.outcome.track_record.model import (  # noqa: E402
-    avoidance_stats,
     count_predictions,
-    direction_win_rate,
-    get_agent,
-    get_latest_metrics,
     get_prediction,
     init_predictions,
     init_track_record_tables,
-    latest_equity_date,
-    list_agents,
     list_audit,
     list_current_predictions,
     list_daily_marks,
     list_equity_curve,
     list_predictions,
-    prediction_stats,
+)
+from finance_agent.outcome.track_record.overview import (  # noqa: E402
+    DISCLAIMER as _DISCLAIMER,
+)
+from finance_agent.outcome.track_record.overview import (  # noqa: E402
+    InvalidVersionError,
+    build_track_record_overview,
+    resolve_epoch_filter,
+)
+from finance_agent.outcome.track_record.overview import (  # noqa: E402
+    track_as_of as _track_as_of,
 )
 from finance_agent.outcome.track_record.segments import segment_all  # noqa: E402
 
@@ -1135,7 +1140,7 @@ def _run_graph_streaming(
     req: AnalyzeRequest,
     analysis_id: str,
     start_time: float,
-    session_id: str | None = None,
+    session_id: str,
     llm_config: LLMConfig | None = None,
 ) -> Generator[str, None, None]:
     """执行 5 层图分析，流式 yield SSE 事件。
@@ -1144,7 +1149,8 @@ def _run_graph_streaming(
     可作为 ReAct 循环中 run_deep_analysis 工具的执行体。
 
     Args:
-        session_id: 可选外部传入的 session_id。若未提供，内部创建新 session。
+        session_id: 调用方（lifecycle.begin_analysis 或任务内出生）已创建并
+            写入 session_created 的会话 ID（必填；本函数不隐式建会话）。
         llm_config: 请求级 LLM 配置，透传到管线节点的 call_llm_streaming。
     """
     # D4 focus 兜底：意图澄清未收集到 focus 时，从 query 提取关注点关键词
@@ -1173,16 +1179,6 @@ def _run_graph_streaming(
 
     stock_name_display = stock_name or stock_code
 
-    # 若 session_id 为外部传入，说明 session_created 已由调用方发送，避免重复
-    session_created_externally = bool(session_id)
-
-    if not session_id:
-        session_id = create_session(
-            stock_code=stock_code,
-            stock_name=stock_name_display,
-            status="running",
-        )
-
     yield _sse(
         {
             "type": "analysis_start",
@@ -1193,16 +1189,6 @@ def _run_graph_streaming(
             "timestamp": _now(),
         }
     )
-
-    if not session_created_externally:
-        yield _sse(
-            {
-                "type": "session_created",
-                "session_id": session_id,
-                "display_name": f"{stock_name_display} {_now()[-5:]}",
-                "timestamp": _now(),
-            }
-        )
 
     # add-report-revision-view：管线启动时回溯同标的上一份 completed 报告注入 state，
     # 供报告头「距上次报告」增量摘要渲染；None = 首份报告（含 DB 降级）。
@@ -1259,7 +1245,7 @@ def _run_graph_streaming(
     # contextvar 不跨线程传播——收集器必须在本线程内激活。退出（含 GeneratorExit /
     # 异常）时把 provider 真值累加落库；calls==0（stub/无调用）不写库，不造数。
     from finance_agent.nodes._llm_utils import usage_collector
-    from finance_agent.usage_accounting import persist_session_usage
+    from finance_agent.usage_accounting import flush_session_usage
 
     _usage_cm = usage_collector()
     _usage_acc = _usage_cm.__enter__()
@@ -1434,7 +1420,7 @@ def _run_graph_streaming(
         # 真实跑过的调用；GeneratorExit 提前关闭时同样保留已发生部分）
         with contextlib.suppress(BaseException):
             _usage_cm.__exit__(None, None, None)
-        persist_session_usage(session_id, _usage_acc)
+        flush_session_usage(session_id, _usage_acc)
         # 根 span 退出前写入评估数据 metadata + 摘要 output（与 _stream_graph 对齐；
         # post-exit update 会被 Langfuse 丢弃，必须在 __exit__ 前写；
         # metadata/output 各自独立容错——任一段失败不连带另一段）
@@ -1960,38 +1946,13 @@ async def _start_fast_path_pipeline(
     req: AnalyzeRequest,
     analysis_id: str,
     start_time: float,
-    display_name: str | None,
     llm_config: LLMConfig | None,
 ) -> None:
     """fast path 与 operator 工具共用的管线启动装配。
 
-    只负责写用户消息/锚点/状态、发布 session_created、启动 PipelineRunner；
-    事件经 journal 桥接，SSE 侧零改动。
+    会话启动（chat/锚点/状态/session_created）已由 ``lifecycle.begin_analysis`` 完成；
+    本函数只装配并启动 PipelineRunner，事件经 journal 桥接，SSE 侧零改动。
     """
-    # 追加用户输入到 chat_history
-    await asyncio.to_thread(append_chat, session_id, "user", req.query)
-    # 持久化管线触发锚点：fast path 下 chat_history 仅一条 user，锚点 = 1
-    await asyncio.to_thread(set_pipeline_anchor, session_id)
-    await asyncio.to_thread(
-        lifecycle.update_clarify,
-        session_id,
-        stock_code=stock_code,
-        stock_name=stock_name,
-        status="running",
-    )
-    # session_created 同步写入 journal（恢复端点重放的事实源；
-    # 在线客户端经 subscribe 重放收到，无需单独直发）。
-    # 同步写避免 await 点：确保 PipelineRunner.start 在客户端断开前执行，
-    # 且 session_created 先于管线事件入 journal（重放顺序正确）
-    append_session_event(
-        session_id,
-        {
-            "type": "session_created",
-            "session_id": session_id,
-            "display_name": display_name,
-            "timestamp": _now(),
-        },
-    )
     # 管线后台执行：事件经 PipelineRunner._run 的 publish 桥接到 journal，
     # 客户端断开不中断管线，终态由 _run 的 finally 发布
     loop = asyncio.get_running_loop()
@@ -2033,14 +1994,6 @@ async def start_analysis_session_for_operator(
     symbol = (stock_code or "").strip()
     name = (stock_name or "").strip()
     display_name = f"{name or symbol} 深度分析"
-    session_id = await asyncio.to_thread(
-        create_session,
-        stock_code="",
-        stock_name="",
-        display_name=display_name,
-        status="clarifying",
-        session_type="analysis",
-    )
     analysis_id = str(uuid.uuid4())[:8]
     start_time = time.time()
     req = AnalyzeRequest(
@@ -2049,7 +2002,15 @@ async def start_analysis_session_for_operator(
         stock_name=name or None,
         api_key=api_key,
     )
+    session_id: str | None = None
     try:
+        session_id = await asyncio.to_thread(
+            lifecycle.begin_analysis,
+            display_name=display_name,
+            user_message=req.query,
+            stock_code=symbol,
+            stock_name=name,
+        )
         await _start_fast_path_pipeline(
             session_id=session_id,
             stock_code=symbol,
@@ -2057,16 +2018,16 @@ async def start_analysis_session_for_operator(
             req=req,
             analysis_id=analysis_id,
             start_time=start_time,
-            display_name=display_name,
             llm_config=llm_config,
         )
     except Exception as exc:
         # 派单失败不留「clarifying/running 但无管线」的僵尸会话
-        await asyncio.to_thread(
-            lifecycle.mark_failed,
-            session_id,
-            failure_reason=f"operator dispatch failed: {type(exc).__name__}: {exc}",
-        )
+        if session_id:
+            await asyncio.to_thread(
+                lifecycle.mark_failed,
+                session_id,
+                failure_reason=f"operator dispatch failed: {type(exc).__name__}: {exc}",
+            )
         raise
     return {
         "session_id": session_id,
@@ -2096,31 +2057,42 @@ async def analyze(req: AnalyzeRequest):
     # 请求级 LLM 配置（LLMConfigRequest → LLMConfig），None 时回退环境变量
     llm_config = _to_llm_config(req.llm_config)
 
+    stock_code = req.stock_code.strip()
+    stock_name = req.stock_name or ""
+
     # ── Session 生命周期：从首次输入开始 ──
     session_id = req.session_id
     display_name: str | None = None
+    is_fast_path = bool(stock_code and not req.session_id)
     if session_id:
         session = await asyncio.to_thread(get_session, session_id)
         if not session:
             return _sse_error_response("Session not found")
     else:
         display_name = req.query.strip()[:30] or "深度分析"
-        session_id = await asyncio.to_thread(
-            create_session,
-            stock_code="",
-            stock_name="",
-            display_name=display_name,
-            status="clarifying",
-            session_type="analysis",
-        )
-
-    stock_code = req.stock_code.strip()
-    stock_name = req.stock_name or ""
+        if is_fast_path:
+            session_id = await asyncio.to_thread(
+                lifecycle.begin_analysis,
+                display_name=display_name,
+                user_message=req.query,
+                stock_code=stock_code,
+                stock_name=stock_name,
+            )
+        else:
+            # ReAct 新会话：任务内发布 session_created（afterSeq 时序契约不变）
+            session_id = await asyncio.to_thread(
+                create_session,  # session-lifecycle-exempt: ReAct task-managed birth
+                stock_code="",
+                stock_name="",
+                display_name=display_name,
+                status="clarifying",
+                session_type="analysis",
+            )
 
     # ── Fast path: stock_code 已知，直接走管线 ──
     # 新会话（未传 session_id）且已解析出股票代码时走 fast path；
     # 追问/复用旧会话时走 ReAct 路径
-    if stock_code and not req.session_id:
+    if is_fast_path:
         await _start_fast_path_pipeline(
             session_id=session_id,
             stock_code=stock_code,
@@ -2128,7 +2100,6 @@ async def analyze(req: AnalyzeRequest):
             req=req,
             analysis_id=analysis_id,
             start_time=start_time,
-            display_name=display_name,
             llm_config=llm_config,
         )
 
@@ -2493,170 +2464,12 @@ async def get_decision_stats() -> dict[str, Any]:
 
 
 # ── track-record 战绩体系(add-track-record):predictions 只读接口 ──
-_DISCLAIMER = "历史业绩不代表未来表现"
-
-
-def _track_as_of() -> str:
-    """北京时间日期(YYYY-MM-DD),战绩口径 as_of。"""
-    from zoneinfo import ZoneInfo
-
-    return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
-
-
-# update-track-record-executable-caliber（metrics.md §1.25）：三口径净值与拆分标注。
-# 「虚拟结算」= 多空判断力记分卡（long+short，short 按做空记）；赚钱头条改只做多。
-_PAPER_CURVE_NOTE = "同一批决策同一基准期；记分卡与仿真成交的差值为总差（含看空不可执行的口径差）"
-_EXECUTABLE_MIN_TRADING_DAYS = 30
-_EXECUTABLE_NOTE = "只做多可执行口径：仅 long 观点（回避/看空不产生仓位），基期为首盯市日"
-_GAP_SPLIT_NOTE = "口径差 = 多空记分卡 − 只做多（看空不可执行）；真实执行差 = 仿真成交 − 只做多"
-
-
-def _executable_overview_block(as_of: str) -> dict[str, Any] | None:
-    """只做多可执行净值块（仅 long 方向；按需从 daily_marks 计算，不落表）。
-
-    样本 < ``_EXECUTABLE_MIN_TRADING_DAYS`` 时 ``sufficient_for_metrics=false``——
-    调用方不得据短样本产出年化/夏普推论（§1.25）。
-    """
-    from finance_agent.outcome.track_record.metrics import build_long_only_nav_points
-
-    points = [p for p in build_long_only_nav_points() if str(p["date"]) <= as_of]
-    if not points:
-        return None
-    first, last = points[0], points[-1]
-    days = len(points)
-    return {
-        "series": points,
-        "first_date": first["date"],
-        "last_date": last["date"],
-        "trading_days": days,
-        "period_return_pct": round((last["agent_nav"] / first["agent_nav"] - 1.0) * 100.0, 2),
-        "sufficient_for_metrics": days >= _EXECUTABLE_MIN_TRADING_DAYS,
-        "note": _EXECUTABLE_NOTE,
-    }
-
-
-def _gap_split_block(
-    virtual: dict[str, float],
-    long_only: dict[str, float],
-    paper: dict[str, float],
-    as_of: str,
-) -> dict[str, Any] | None:
-    """三口径共同窗口对齐序列 + 拆分读数（均按窗口首日归一；gap 字段 1 位小数）。"""
-    dates = sorted(d for d in long_only if d in virtual and d in paper and d <= as_of)
-    if len(dates) < 2:
-        return None
-    base = dates[0]
-    v0, l0, p0 = virtual[base], long_only[base], paper[base]
-    if not v0 or not l0 or not p0:
-        return None
-    series: list[dict[str, Any]] = [
-        {
-            "date": d,
-            "virtual_equity": round(virtual[d] / v0, 4),
-            "long_only_equity": round(long_only[d] / l0, 4),
-            "paper_equity": round(paper[d] / p0, 4),
-        }
-        for d in dates
-    ]
-    last = series[-1]
-    virtual_pct = (last["virtual_equity"] - 1.0) * 100.0
-    long_only_pct = (last["long_only_equity"] - 1.0) * 100.0
-    paper_pct = (last["paper_equity"] - 1.0) * 100.0
-    return {
-        "window_start": base,
-        "window_end": dates[-1],
-        "series": series,
-        "virtual_pct": round(virtual_pct, 2),
-        "long_only_pct": round(long_only_pct, 2),
-        "paper_pct": round(paper_pct, 2),
-        "caliber_gap_pct": round(virtual_pct - long_only_pct, 1),
-        "execution_gap_pct": round(paper_pct - long_only_pct, 1),
-        "total_gap_pct": round(virtual_pct - paper_pct, 1),
-        "note": _GAP_SPLIT_NOTE,
-    }
-
-
-def _paper_overview_block(
-    as_of: str, long_only: dict[str, float] | None = None
-) -> dict[str, Any] | None:
-    """paper 仿真净值块：equity_curve（多空记分卡）与 paper_equity 共同日期对齐。
-
-    对齐规则（计划 B3）：仅共同日期；两序列都只取 ``≤ as_of`` 的行（基期只向
-    过去回退的防前视纪律对两条曲线同样适用）。paper_equity 是绝对权益（cash +
-    持仓市值），虚拟序列是归一净值——按共同基期把 paper 缩放到虚拟净值同一
-    标尺（基期两线重合），差值才可比；``loss_pct`` = 最新共同日
-    ``(paper/virtual − 1) × 100`` 保留 1 位（**总差**，含口径差）。
-    ``long_only``（日期→只做多净值）存在时追加 ``gap_split``（三口径共同窗口，
-    口径差/真实执行差/总差）；无 paper 数据或无可对齐日期 → None（前端隐藏系列）。
-    """
-    from finance_agent.execution.store import list_paper_equity
-
-    paper_rows = [r for r in list_paper_equity() if str(r["trade_date"]) <= as_of]
-    if not paper_rows:
-        return None
-    virtual = {
-        str(r["curve_date"]): float(r["agent_nav"])
-        for r in list_equity_curve()
-        if str(r["curve_date"]) <= as_of and r["agent_nav"]
-    }
-    paper_map = {
-        str(r["trade_date"]): float(r["equity"]) for r in paper_rows if float(r["equity"]) != 0.0
-    }
-    aligned = [
-        (date, virtual[date], paper_map[date]) for date in sorted(paper_map) if date in virtual
-    ]
-    if not aligned:
-        return None
-    base_date, virtual_base, paper_base = aligned[0]
-    series: list[dict[str, Any]] = [
-        {
-            "date": date,
-            "virtual_equity": round(nav, 4),
-            "paper_equity": round(equity / paper_base * virtual_base, 4),
-        }
-        for date, nav, equity in aligned
-    ]
-    latest = series[-1]
-    loss_pct = round((latest["paper_equity"] / latest["virtual_equity"] - 1) * 100, 1)
-    return {
-        "series": series,
-        "loss_pct": loss_pct,
-        "base_date": base_date,
-        "note": _PAPER_CURVE_NOTE,
-        "gap_split": (
-            _gap_split_block(virtual, long_only, paper_map, as_of) if long_only else None
-        ),
-    }
-
-
 def _resolve_epoch_filter(version: str | None) -> tuple[int | None, bool, bool, str | None]:
-    """政策段过滤解析（fix-analysis-pipeline-gaps 1.x）。
-
-    返回 ``(version_seq, epochs_registered, cross_epoch, epoch_label)``。
-    ``version`` 语义：缺省 → 当前活跃段（已登记时），未登记/无活跃段 → 全量跨段；
-    ``"all"`` → 全量跨段；整数 → 指定段。非法值 422。
-    """
-    agents = list_agents()
-    registered = bool(agents)
-    active = next((a for a in agents if a.get("retired_at") is None), None)
-    if version is None:
-        if active is not None:
-            return (
-                int(active["version_seq"]),
-                registered,
-                False,
-                active.get("model_version"),
-            )
-        return None, registered, True, None
-    if str(version).strip().lower() == "all":
-        return None, registered, True, None
+    """政策段过滤解析（薄包装 overview.resolve_epoch_filter；非法值翻 422）。"""
     try:
-        seq = int(str(version).strip())
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="version 须为整数政策段序号或 'all'") from exc
-    agent = get_agent(seq)
-    label = agent.get("model_version") if agent else None
-    return seq, registered, False, label
+        return resolve_epoch_filter(version)
+    except InvalidVersionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/track-record/overview")
@@ -2682,117 +2495,15 @@ async def track_record_overview(
     add-paper-broker(B3):追加 `paper` 块(虚拟 eq 曲线 vs 仿真净值共同日期对齐 +
     执行损耗 loss_pct);无 paper 数据 → `paper: null`。
     """
-    version_seq, epochs_registered, cross_epoch, epoch_label = await asyncio.to_thread(
-        _resolve_epoch_filter, version
-    )
-    as_of = _track_as_of()
-    stats = await asyncio.to_thread(
-        prediction_stats,
-        source_type=source,
-        version_seq=version_seq,
-        horizon_days=DEFAULT_HORIZON_DAYS,
-        analysis_track=analysis_track,
-    )
-    settled = stats["settled"]
-    insufficient = settled < readout.MIN_SETTLED_FOR_WINRATE  # §1.9 红线唯一真相源（C6① 归一）
-    avoidance = await asyncio.to_thread(avoidance_stats, source, None, version_seq, analysis_track)
-    legacy_all = await asyncio.to_thread(
-        prediction_stats,
-        source_type=source,
-        version_seq=version_seq,
-        analysis_track=analysis_track,
-    )
-    metrics = await asyncio.to_thread(get_latest_metrics)
-    # as_of = 指标所依据净值数据日期，SHALL NOT 用快照写入日期冒充（incident 032）。
-    latest_curve_date = await asyncio.to_thread(latest_equity_date)
-    portfolio = {
-        "available": metrics is not None and latest_curve_date is not None,
-        "annual_return": metrics.get("annual_return") if metrics else None,
-        "volatility": metrics.get("volatility") if metrics else None,
-        "sharpe": metrics.get("sharpe") if metrics else None,
-        "max_drawdown": metrics.get("max_drawdown") if metrics else None,
-        "risk_score": metrics.get("risk_score") if metrics else None,
-        "risk_label": metrics.get("risk_label") if metrics else None,
-        "beta": metrics.get("beta") if metrics else None,
-        "jensen_alpha": metrics.get("jensen_alpha") if metrics else None,
-        "as_of": latest_curve_date,
-        # update-track-record-executable-caliber：本块口径 = long+short 记分卡
-        # （short 按做空记），SHALL NOT 被表述为赚钱能力（§1.25）。
-        "caliber": "long_short_scorecard",
-        "caliber_label": "多空判断力记分卡",
-        "includes_short": True,
-    }
-    # update-outcome-band-volatility-scaled（2026-11-28 拍板）：连续超额主读数 +
-    # 同窗随机基准对照 + 波动率自适应带宽披露。三者均为只读观测，不改变判定状态机；
-    # 存量 resolved 分类不回填（band_settled 只计切点后带带宽落库的行）。
-    baseline = await asyncio.to_thread(same_window_baseline)
-    # 显著性门槛同 §1.9④（settled<10 只披露样本与去重标的数，不报均值/胜率措辞）
-    continuous = {
-        "n": stats["excess_n"],
-        "mean_excess": None if insufficient else stats["avg_excess"],
-        "median_excess": None if insufficient else stats["excess_median"],
-        "std": None if insufficient else stats["excess_std"],
-        "t_stat": None if insufficient else stats["excess_t"],
-        "excess_win_rate": None if insufficient else stats["excess_win_rate"],
-        "distinct_symbols": stats["distinct_symbols"],
-        "population": "long/short 日主已判定（resolved_win/loss/neutral）",
-    }
-    # update-track-record-executable-caliber：只做多可执行口径先算（paper 的
-    # gap_split 需要它的日期→净值序列）。
-    executable = await asyncio.to_thread(_executable_overview_block, as_of)
-    long_only_map = {
-        str(p["date"]): float(p["agent_nav"]) for p in (executable or {}).get("series", [])
-    }
-    return {
-        **stats,
-        "source_type": source,
-        "insufficient_sample": insufficient,
-        "as_of": as_of,
-        "disclaimer": _DISCLAIMER,
-        "win_rate": None if insufficient else stats["win_rate"],
-        "portfolio": portfolio,
-        # 只做多可执行净值（赚钱口径）+ 方向分拆胜率（判断力口径，§1.25）
-        "executable": executable,
-        "win_rate_by_direction": await asyncio.to_thread(
-            direction_win_rate,
-            source,
-            None,
-            version_seq,
+    try:
+        return await asyncio.to_thread(
+            build_track_record_overview,
+            source=source,
+            version=version,
             analysis_track=analysis_track,
-        ),
-        # 三口径净值：记分卡 vs 仿真成交 + 共同窗口拆分（口径差 / 真实执行差 / 总差）
-        "paper": await asyncio.to_thread(_paper_overview_block, as_of, long_only_map or None),
-        # update-outcome-band-volatility-scaled：连续超额 / 同窗随机基准 / 带宽口径
-        "continuous": continuous,
-        "baseline": baseline,
-        "band": {
-            "mode": "vol_scaled",
-            "floor": 0.015,
-            "vol_multiplier": 0.5,
-            "vol_window_days": 20,
-            "fallback_band": 0.02,
-            "settled_with_band": stats["band_settled"],
-            "cutover": "2026-11-28",
-        },
-        "version_seq": version_seq,
-        "epochs_registered": epochs_registered,
-        "cross_epoch": cross_epoch,
-        "epoch_label": epoch_label,
-        "analysis_track": analysis_track,
-        "versions": await asyncio.to_thread(list_agents),
-        # Δ2 口径字段：回避正确率独立（门控同胜率）+ 头条窗口 + 跨口径存量披露
-        # 门槛 10 唯一真相源：outcome/track_record/readout.MIN_SETTLED_FOR_WINRATE（C6① 归一；
-        # evals/outcome/caliber 反向 re-export，口径变更只改 readout 与 metrics.md §1.9④）。
-        "avoidance": {
-            **avoidance,
-            "avoidance_rate": readout.gate_rate(avoidance["avoidance_rate"], avoidance["settled"]),
-        },
-        "caliber_horizon": DEFAULT_HORIZON_DAYS,
-        "legacy_settled": legacy_all["settled"] - stats["settled"],
-        # update-track-record-display-clarity：旧口径 open 计数（差值法，与 legacy_settled 对称；
-        # 披露行双计数治「无存量」与全部 tab 内旧口径行的观感矛盾）
-        "legacy_open": max(0, legacy_all["open"] - stats["open"]),
-    }
+        )
+    except InvalidVersionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/track-record/equity-curve")
@@ -3744,34 +3455,19 @@ def _enqueue_pool_analysis(symbol: str, session_id: str) -> bool:
     return True
 
 
-# 派发交付超时后的二次等待窗口（issue #490 延伸）：交付窗被派发前的实时 WebSearch
-# 事件重校验（冷缓存 4~15s/只）打穿时，先给一个宽限窗口取回 prepare 的真实摘要，
-# 取不到才退化为本池当日运行行快照。env 可调（手滑 WARN 回退默认）。
-_DISPATCH_GRACE_DEFAULT_SECONDS = 120.0
-_DISPATCH_GRACE_ENV = "AUTO_POOL_DISPATCH_GRACE_SECONDS"
+# 派发交付超时后的二次等待窗口（issue #490）：实现归 dispatch 模块（候选 2）；
+# 此处保留池分析公开辅助别名，环境变量仍为 AUTO_POOL_DISPATCH_GRACE_SECONDS。
+_DISPATCH_GRACE_DEFAULT_SECONDS = DISPATCH_GRACE_DEFAULT_SECONDS
+_DISPATCH_GRACE_ENV = POOL_DISPATCH_GRACE_ENV
 
 
 def _resolve_dispatch_grace(grace: float | None) -> float:
-    """宽限窗口秒数：显式参数优先；env 非数值/负数 WARN 回退默认。"""
-    if grace is not None:
-        return max(0.0, float(grace))
-    raw = os.getenv(_DISPATCH_GRACE_ENV)
-    if raw is None:
-        return _DISPATCH_GRACE_DEFAULT_SECONDS
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        _logger.warning(
-            "%s 非法（%r），回退 %s",
-            _DISPATCH_GRACE_ENV,
-            raw,
-            _DISPATCH_GRACE_DEFAULT_SECONDS,
-        )
-        return _DISPATCH_GRACE_DEFAULT_SECONDS
-    if value < 0:
-        _logger.warning("%s<0，回退 %s", _DISPATCH_GRACE_ENV, _DISPATCH_GRACE_DEFAULT_SECONDS)
-        return _DISPATCH_GRACE_DEFAULT_SECONDS
-    return value
+    """宽限窗口秒数（池分析默认 env 口径）；实现委托 dispatch.resolve_dispatch_grace。"""
+    return resolve_dispatch_grace(
+        grace,
+        env_name=POOL_DISPATCH_GRACE_ENV,
+        default=DISPATCH_GRACE_DEFAULT_SECONDS,
+    )
 
 
 def submit_pool_analysis_batch(
@@ -3783,24 +3479,11 @@ def submit_pool_analysis_batch(
 ) -> dict[str, Any]:
     """调度线程入口：在 uvicorn 主循环上准备并投递自动分析批次。
 
-    ``pool`` 指定池档位（``'main'`` 主档 / ``'microcap'`` 小票通道，
-    add-microcap-lane-analysis T5），原样透传 ``prepare_pool_analysis_batch``。
-
-    只等待「建会话 + 入队」完成，不等待分析本身；分析由 ``AnalyzeQueue`` 在后台
-    补位执行并复用既有 SSE/journal。注意派发前还有一次实时 WebSearch 事件重校验
-    （每只 4~15s，冷缓存），10 只批次的交付实测 40~150s——120s 交付窗会被打穿。
-
-    交付等待超时 ≠ 派发失败（issue #490）：prepare 在 ``to_thread`` 里每建好一只
-    就落库（queued），超时只说明「主循环交付结果来不及返回」，行仍在派发。故超时
-    后**先等一个宽限窗口**（``grace``，默认 120s，env
-    ``AUTO_POOL_DISPATCH_GRACE_SECONDS``）取回 prepare 的真实摘要，取不到才退化
-    为当日 ``pool_analysis_runs`` **本池**快照并标 ``dispatch_in_progress``。
-    **不立刻 cancel 协程**——cancel 会丢弃 prepare 摘要，2026-12-04 因此把随后
-    实际派发的 10 只报成 0；同日小票作业的无池过滤快照又把主池 10 只算进自己摘要。
+    ``pool`` 指定池档位（``'main'`` 主档 / ``'microcap'`` 小票通道），
+    原样透传 ``prepare_pool_analysis_batch``。交付等待与超时/宽限桥接由
+    ``dispatch.run_dispatch_on_loop`` 提供；超时仍取不到摘要才回退到本池
+    当日 ``pool_analysis_runs`` 快照并标 ``dispatch_in_progress``。
     """
-    loop = _MAIN_LOOP
-    if loop is None or loop.is_closed():
-        raise RuntimeError("主事件循环不可用：自动选股分析只能在后端进程内触发")
 
     async def _run() -> dict[str, Any]:
         return await asyncio.to_thread(
@@ -3810,32 +3493,19 @@ def submit_pool_analysis_batch(
             enqueue=_enqueue_pool_analysis,
         )
 
-    future = asyncio.run_coroutine_threadsafe(_run(), loop)
-    try:
-        return future.result(timeout=timeout)
-    except TimeoutError:
-        pass
+    bridge = run_dispatch_on_loop(
+        _MAIN_LOOP,
+        _run,
+        timeout=timeout,
+        grace=grace,
+        grace_env=POOL_DISPATCH_GRACE_ENV,
+        grace_default=DISPATCH_GRACE_DEFAULT_SECONDS,
+        label="池分析",
+    )
+    if bridge.summary is not None:
+        return bridge.summary
 
-    # 超时 ≠ 失败：先给宽限窗口拿真实结果（不 cancel——cancel 只剩超时瞬间的快照）。
-    grace_seconds = _resolve_dispatch_grace(grace)
-    if grace_seconds > 0:
-        try:
-            summary = future.result(timeout=grace_seconds)
-        except TimeoutError:
-            summary = None
-        if summary is not None:
-            summary["delivered_after_timeout"] = True
-            _logger.warning(
-                "池分析派发交付超时（%.0fs）后 %.0fs 内完成：status=%s started=%s；"
-                "摘要按 prepare 真实结果披露",
-                timeout,
-                grace_seconds,
-                summary.get("status"),
-                summary.get("started"),
-            )
-            return summary
-
-    future.cancel()  # to_thread 不可中断，尽力而为；结果被丢弃不影响已落库行
+    grace_seconds = bridge.grace_seconds
     day = datetime.now().strftime("%Y-%m-%d")
     try:
         rows = list_pool_analysis_runs(day, pool=pool)
@@ -3865,12 +3535,19 @@ def submit_pool_analysis_batch(
 
 
 def submit_report_trigger_batch(
-    *, dry_run: bool = False, doc_keys: list[str] | None = None, timeout: float = 120.0
+    *,
+    dry_run: bool = False,
+    doc_keys: list[str] | None = None,
+    timeout: float = 120.0,
+    grace: float | None = None,
 ) -> dict[str, Any]:
-    """调度线程入口：研报触发关联分析（默认关闭由 run_report_trigger_daily 判定）。"""
-    loop = _MAIN_LOOP
-    if loop is None or loop.is_closed():
-        raise RuntimeError("主事件循环不可用：研报触发分析只能在后端进程内触发")
+    """调度线程入口：研报触发关联分析（默认关闭由 run_report_trigger_daily 判定）。
+
+    交付等待与池分析共用 ``dispatch.run_dispatch_on_loop``：超时后先等宽限窗口
+    （``grace`` / env ``REPORT_TRIGGER_DISPATCH_GRACE_SECONDS``，默认 120s）取回
+    真实摘要；仍取不到才回退到当日 ``report_analysis_runs`` 快照标
+    ``timeout_partial``（不把交付超时误报成派发失败）。
+    """
 
     async def _run() -> dict[str, Any]:
         from finance_agent.screening.report_trigger import (
@@ -3887,7 +3564,46 @@ def submit_report_trigger_batch(
             enqueue=None if dry_run else _enqueue_pool_analysis,
         )
 
-    return asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=timeout)
+    bridge = run_dispatch_on_loop(
+        _MAIN_LOOP,
+        _run,
+        timeout=timeout,
+        grace=grace,
+        grace_env=REPORT_TRIGGER_DISPATCH_GRACE_ENV,
+        grace_default=DISPATCH_GRACE_DEFAULT_SECONDS,
+        label="研报触发分析",
+    )
+    if bridge.summary is not None:
+        return bridge.summary
+
+    grace_seconds = bridge.grace_seconds
+    day = datetime.now().strftime("%Y-%m-%d")
+    try:
+        snapshot = report_dispatch_snapshot(day, doc_keys=doc_keys)
+    except Exception:  # noqa: BLE001 - 披露失败不得把超时升级成崩溃
+        snapshot = {"dispatched_so_far": 0, "queued": 0}
+    dispatched = snapshot["dispatched_so_far"]
+    queued = snapshot["queued"]
+    _logger.warning(
+        "研报触发派发交付超时（%.0fs，宽限 %.0fs 内未返回），当日触发表已落库 %d 条"
+        "（queued=%d），派发仍在后台继续，由 AnalyzeQueue 接续",
+        timeout,
+        grace_seconds,
+        dispatched,
+        queued,
+    )
+    return {
+        "trade_date": day,
+        "status": "timeout_partial",
+        "dispatched_so_far": dispatched,
+        "queued": queued,
+        "dispatch_in_progress": True,
+        "note": (
+            f"等待派发交付超时（{timeout:.0f}s，另补等 {grace_seconds:.0f}s 未取回结果）；"
+            f"研报触发快照已落库 {dispatched} 条（queued={queued}），派发仍在后台继续，"
+            "实际数量以 report_analysis_runs 为准，勿按失败重跑"
+        ),
+    }
 
 
 @app.post("/api/research/reports/{doc_key}/trigger-analysis")
@@ -3972,10 +3688,9 @@ async def screening_analyze() -> Any:
 
     - 入队前**以最新可得快照状态重校验**（spec「信号时效性校验」）：停牌/一字
       涨跌停/新事件标的不入队（``removed`` 返回 + 审计落库），其余标的照常；
-    - 每个标的经 ``create_session`` + ``append_chat`` + ``set_pipeline_anchor`` +
-      ``lifecycle.update_clarify``（与 ``/api/analyze`` 新会话路径同款）建独立
-      session 并入队；**补位者才真正启动**（``PipelineRunner.start`` 由队列的
-      starter 在空位时调用——并发上限约束真实在跑的分析数，事件仍经既有
+    - 每个标的经 ``lifecycle.begin_analysis``（与 ``/api/analyze`` 新会话 fast path
+      同款单一实现）建独立 session 并入队；**补位者才真正启动**（``PipelineRunner.start``
+      由队列的 starter 在空位时调用——并发上限约束真实在跑的分析数，事件仍经既有
       journal/subscribe SSE 通道，本端点不改流式纪律）；
     - 池空 → 409 显式错误（不静默返回空队列）；
     - 返回 ``{started: [running...], queued: [queued...], removed: [校验移除...]}``；
@@ -4106,9 +3821,9 @@ async def events_watchlist(source: str | None = None) -> dict[str, Any]:
 async def events_watchlist_analyze(item_id: int) -> Any:
     """发起深度分析（复用既有筛选队列，`source=event` 语义）：
 
-    - 建会话段与 ``/api/screening/analyze`` **逐字同款**（create_session +
-      append_chat + set_pipeline_anchor + lifecycle.update_clarify +
-      append_session_event + ``queue.enqueue``）——复用 ``_get_analyze_queue()``
+    - 建会话段与 ``/api/screening/analyze`` 共用 ``lifecycle.begin_analysis``
+      （create_session→append_chat→set_pipeline_anchor→clarify→running→
+      session_created，source="event"）+ ``queue.enqueue``——复用 ``_get_analyze_queue()``
       单例，同并发上限，MUST NOT 另建分析/并发通道；
     - 重复点击（条已有 ``session_id``）→ 幂等返回既有状态（``already_started=true``），
       MUST NOT 重复入队；
@@ -4141,31 +3856,11 @@ async def events_watchlist_analyze(item_id: int) -> Any:
     symbol = str(item.get("code") or "")
     display_name = f"{symbol} 事件分析"
     session_id = await asyncio.to_thread(
-        create_session,
-        stock_code="",
-        stock_name="",
+        lifecycle.begin_analysis,
         display_name=display_name,
-        status="clarifying",
-        session_type="analysis",
-    )
-    await asyncio.to_thread(append_chat, session_id, "user", f"对 {symbol} 进行深度分析")
-    await asyncio.to_thread(set_pipeline_anchor, session_id)
-    await asyncio.to_thread(
-        lifecycle.update_clarify,
-        session_id,
+        user_message=f"对 {symbol} 进行深度分析",
         stock_code=symbol,
-        stock_name="",
-        status="running",
-    )
-    append_session_event(
-        session_id,
-        {
-            "type": "session_created",
-            "session_id": session_id,
-            "display_name": display_name,
-            "source": "event",  # 来源标记（spec：事件线发起复用既有队列，标记 event）
-            "timestamp": _now(),
-        },
+        source="event",
     )
     queue.enqueue(symbol, session_id)
     await asyncio.to_thread(mark_watchlist_analyzing, item_id, session_id=session_id)

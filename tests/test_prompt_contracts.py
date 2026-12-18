@@ -167,15 +167,49 @@ class TestDeepModeOutputConstraint:
         assert "工具输出" in _load("deep_mode.md")
 
 
+def _capture_focus_summary_system_prompt() -> str:
+    """行为方式捕获 _build_focus_summary 实际构造的 system prompt（不读源码文本）。"""
+    from unittest.mock import patch
+
+    from finance_agent.nodes.report import _build_focus_summary
+
+    captured: dict[str, str] = {}
+
+    def fake_complete_text(messages, **kwargs):  # noqa: ARG001
+        captured["system"] = messages[0]["content"]
+        return "贵州茅台基本面稳健，现金流充沛，估值处于合理区间。", {"finish_reason": "stop"}
+
+    state = {
+        "stock_name": "贵州茅台",
+        "api_key": "test-key",
+        "analyst_reports": {"fundamental": {"summary": "营收稳健增长"}},
+    }
+    with patch("finance_agent.nodes.report.complete_text", side_effect=fake_complete_text):
+        out = _build_focus_summary(state, "现金流", ["财务"])
+    assert out, "前置：摘要构建分支未产出文本（未走到 LLM 提示词构造）"
+    return captured["system"]
+
+
 class TestReportSummaryGrounding:
     def test_mandates_material_only(self):
-        src = Path(__file__).resolve().parents[1] / "src/finance_agent/nodes/report.py"
-        text = src.read_text(encoding="utf-8")
-        assert "仅基于" in text
-        assert "不得引入" in text
+        system = _capture_focus_summary_system_prompt()
+        assert "仅基于" in system
+        assert "不得引入" in system
 
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src/finance_agent"
+
+
+def _string_literals(path: Path) -> list[str]:
+    """AST 字符串常量（只扫字符串字面量，不受注释/文档误报影响）。"""
+    import ast
+
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
 
 
 class TestStockParsingConvergence:
@@ -184,13 +218,14 @@ class TestStockParsingConvergence:
         assert not (SRC_DIR / "nlp.py").exists()
         hits = []
         for py in SRC_DIR.rglob("*.py"):
-            if "你是A股股票代码解析助手" in py.read_text(encoding="utf-8"):
+            if any("你是A股股票代码解析助手" in s for s in _string_literals(py)):
                 hits.append(str(py.relative_to(SRC_DIR)))
         assert hits == ["react_agent.py"], hits
 
     def test_react_system_prompt_removed(self):
-        ra = (SRC_DIR / "react_agent.py").read_text(encoding="utf-8")
-        assert "REACT_SYSTEM_PROMPT" not in ra
+        import finance_agent.react_agent as ra
+
+        assert not hasattr(ra, "REACT_SYSTEM_PROMPT")
 
 
 class TestCycleFitMethodology:
@@ -326,14 +361,10 @@ class TestNarrativeFreshnessContract:
         assert "并列呈现" in _load("bear_debater.md")
 
     def test_focus_summary_builder_requires_pairing(self):
-        import inspect
-
-        from finance_agent.nodes import report
-
-        src = inspect.getsource(report._build_focus_summary)
-        assert "最新披露期次" in src
-        assert "并列呈现" in src
-        assert "单边" in src
+        system = _capture_focus_summary_system_prompt()
+        assert "最新披露期次" in system
+        assert "并列呈现" in system
+        assert "单边" in system
 
 
 class TestDeepModePeerComparison:

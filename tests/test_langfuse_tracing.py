@@ -246,10 +246,10 @@ def test_open_span_metadata_defaults_empty():
 
 
 def test_update_current_span_noop_when_unconfigured():
-    """未配置 Langfuse 时 update_current_span 不报错（降级）。"""
+    """未配置 Langfuse 时 update_current_span 不报错（降级返回 None）。"""
     with patch("finance_agent.langfuse_tracing.get_langfuse", return_value=None):
-        # 不应抛异常
-        update_current_span(metadata={"x": 1}, level="WARNING")
+        result = update_current_span(metadata={"x": 1}, level="WARNING")
+    assert result is None
 
 
 def test_update_current_span_calls_client():

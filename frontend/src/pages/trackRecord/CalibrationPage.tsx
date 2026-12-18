@@ -1,31 +1,22 @@
-import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import ReactECharts from 'echarts-for-react'
 import type { CalibrationResponse } from '../../types'
 import { Button } from '../../components/ui/button'
 import { cssVar } from '../../Charts'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 
 function fmtPct(v: number | null, digits = 1) {
   return v === null ? '—' : `${(v * 100).toFixed(digits)}%`
 }
 
 export function CalibrationPage({ onBack }: { onBack: () => void }) {
-  const [data, setData] = useState<CalibrationResponse | null>(null)
-  const [error, setError] = useState(false)
-
-  const load = useCallback(async () => {
-    setError(false)
-    try {
-      const resp = await fetch('/api/v1/track-record/calibration')
-      if (!resp.ok) throw new Error(String(resp.status))
-      setData((await resp.json()) as CalibrationResponse)
-    } catch {
-      setError(true)
-      toast.error('校准数据加载失败')
-    }
-  }, [])
-
-  useEffect(() => { void load() }, [load])
+  const { data, status } = useResource<CalibrationResponse>(
+    () => apiGet<CalibrationResponse>('/api/v1/track-record/calibration'),
+    [],
+    { onError: () => toast.error('校准数据加载失败') }
+  )
+  const error = status === 'error'
 
   const buckets = data?.buckets ?? []
   const hasSamples = (data?.sample_size ?? 0) > 0

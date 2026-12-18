@@ -79,8 +79,8 @@ describe('会话切换时 messagesRef 同步，resumeStream 事件不丢失', ()
       if (url === '/api/sessions') {
         return new Response(JSON.stringify({
           sessions: [
-            { session_id: 's1', display_name: '安孚科技分析', status: 'running', created_at: '2026-08-02T10:00:00', session_type: 'analysis' },
-            { session_id: 's2', display_name: '其他会话', status: 'completed', created_at: '2026-08-02T09:00:00', session_type: 'chat' },
+            { session_id: 's1', stock_code: '', stock_name: '', display_name: '安孚科技分析', status: 'running', created_at: '2026-08-02T10:00:00', duration_ms: 0, session_type: 'analysis' },
+            { session_id: 's2', stock_code: '', stock_name: '', display_name: '其他会话', status: 'completed', created_at: '2026-08-02T09:00:00', duration_ms: 0, session_type: 'chat' },
           ]
         }), { status: 200 })
       }
@@ -99,6 +99,13 @@ describe('会话切换时 messagesRef 同步，resumeStream 事件不丢失', ()
           session_type: 'analysis',
           stock_code: '',
           stock_name: '',
+          created_at: '2026-08-02T10:00:00',
+          duration_ms: 0,
+          report_markdown: '',
+          chart_data: null,
+          analyst_reports: {},
+          agent_process: {},
+          analyst_summaries: {},
           chat_history: [
             { role: 'user', content: '安孚科技' },
           ],
@@ -115,6 +122,15 @@ describe('会话切换时 messagesRef 同步，resumeStream 事件不丢失', ()
           display_name: '其他会话',
           status: 'completed',
           session_type: 'chat',
+          stock_code: '',
+          stock_name: '',
+          created_at: '2026-08-02T09:00:00',
+          duration_ms: 0,
+          report_markdown: '',
+          chart_data: null,
+          analyst_reports: {},
+          agent_process: {},
+          analyst_summaries: {},
           chat_history: [
             { role: 'user', content: '你好' },
             { role: 'assistant', content: '你好！' },
@@ -130,7 +146,7 @@ describe('会话切换时 messagesRef 同步，resumeStream 事件不丢失', ()
         streamAfterSeq = match ? parseInt(match[1]) : -1
         // 返回新事件：search_result + chat_token + done
         return sse([
-          { type: 'search_result', query: '安孚科技', results: [{ title: '安孚科技股票信息' }], seq: 4 },
+          { type: 'search_result', query: '安孚科技', results: [{ title: '安孚科技股票信息', url: 'https://example.com/anfu', content: '安孚科技公司资料' }], seq: 4 },
           { type: 'chat_token', token: '安孚科技分析完成', seq: 5 },
           { type: 'done', seq: 6 },
         ])

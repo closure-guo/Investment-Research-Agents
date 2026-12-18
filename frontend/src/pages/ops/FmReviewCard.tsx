@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useResource } from '../../hooks/useResource'
+import { apiGet } from '../../lib/api'
 
 /**
  * FM 审批分布卡（fix-analysis-pipeline-gaps 11.x / spec agent-node-contracts）。
@@ -56,30 +57,21 @@ function formatShare(block: ShareBlock): string {
 }
 
 export function FmReviewCard({ days = 14 }: { days?: number }) {
-  const [data, setData] = useState<FmReviewPayload | null>(null)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let alive = true
-    setData(null)
-    setFailed(false)
-    fetch(`/api/v1/ops/fm-review?days=${days}`)
-      .then(resp => (resp.ok ? resp.json() : Promise.reject(new Error(String(resp.status)))))
-      .then((payload: unknown) => {
-        if (!alive) return
-        if (!isValidPayload(payload)) {
-          setFailed(true)
-          return
+  const { data: resourceData, status } = useResource<FmReviewPayload>(
+    () =>
+      apiGet<FmReviewPayload>(
+        `/api/v1/ops/fm-review?days=${days}`,
+        (payload) => {
+          if (!isValidPayload(payload)) {
+            throw new Error('invalid fm-review payload')
+          }
+          return payload
         }
-        setData(payload)
-      })
-      .catch(() => {
-        if (alive) setFailed(true)
-      })
-    return () => {
-      alive = false
-    }
-  }, [days])
+      ),
+    [days]
+  )
+  const data = status === 'ready' ? resourceData : null
+  const failed = status === 'error'
 
   return (
     <section data-testid="fm-review-card" className="px-4 pb-4">
