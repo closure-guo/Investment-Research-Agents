@@ -377,6 +377,14 @@ export default function App() {
     scrollToBottom()
   }, [messages, scrollToBottom])
 
+  // 卸载时清理待触发的自动滚动定时器：防组件卸载/测试环境销毁后回调仍执行
+  useEffect(
+    () => () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current)
+    },
+    []
+  )
+
   // selectSession 引用：mount 自动恢复在 selectSession 定义之前执行，经 ref 取最新引用
   const selectSessionRef = useRef<((id: string, forceRebuild?: boolean, opts?: { skipHomeRedirect?: boolean }) => Promise<boolean>) | null>(null)
   // 刷新自动恢复仅执行一次（避免 loadSessions 后续触发时重复恢复覆盖用户已切换视图）
