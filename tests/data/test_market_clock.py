@@ -30,7 +30,9 @@ def test_three_loaders_preserve_missing_policies(monkeypatch):
     # tolerant: 无日历 → None
     assert clock.load_trade_calendar_tolerant() is None
     # or-empty: 库读取异常 → []
-    monkeypatch.setattr(snap, "get_all_meta", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db")))
+    monkeypatch.setattr(
+        snap, "get_all_meta", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db"))
+    )
     assert clock.load_trade_calendar_or_empty() == []
 
 

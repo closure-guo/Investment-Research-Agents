@@ -36,10 +36,12 @@ def test_run_gates_passes_without_retry_and_preserves_seed_note():
 
 
 def test_run_gates_retries_once_and_recovered_note():
-    responses = iter([
-        {"missing": ["entry_price"]},
-        {"missing": []},
-    ])
+    responses = iter(
+        [
+            {"missing": ["entry_price"]},
+            {"missing": []},
+        ]
+    )
     calls = []
     decision = next(responses)
 
@@ -57,9 +59,7 @@ def test_run_gates_retries_once_and_recovered_note():
 
 def test_run_gates_exhausted_note_uses_residual_missing():
     decision = {"missing": ["entry_price"]}
-    decision, outcomes = run_gates(
-        [_gate()], decision, {}, lambda gate, suffix: dict(decision)
-    )
+    decision, outcomes = run_gates([_gate()], decision, {}, lambda gate, suffix: dict(decision))
     outcome = outcomes["sample"]
     assert outcome.retried is True
     assert outcome.as_check() == {

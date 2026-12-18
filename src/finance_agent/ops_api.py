@@ -151,9 +151,7 @@ POSITIONING_UPPER_BOUND = "upper_bound"
 # 长任务规格来自 JobSpec 表（kind=long_task，不进 JOB_IDS）；summary 裁剪器仍在此
 # 绑定展示层实现。同类长任务单飞锁(进程内;单 uvicorn worker 前提)。
 _LONG_TASK_BY_ID = {spec.id: spec for spec in LONG_TASK_SPECS}
-_KIND_LOCKS: dict[str, threading.Lock] = {
-    spec.id: threading.Lock() for spec in LONG_TASK_SPECS
-}
+_KIND_LOCKS: dict[str, threading.Lock] = {spec.id: threading.Lock() for spec in LONG_TASK_SPECS}
 
 # 本进程启动时刻:早于它的 running 行必为上一进程遗留(悬挂行清扫依据)
 _PROCESS_STARTED_AT = datetime.now().isoformat()

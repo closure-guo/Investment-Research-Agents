@@ -161,9 +161,7 @@ def paper_overview_block(
         "loss_pct": loss_pct,
         "base_date": base_date,
         "note": PAPER_CURVE_NOTE,
-        "gap_split": (
-            gap_split_block(virtual, long_only, paper_map, as_of) if long_only else None
-        ),
+        "gap_split": (gap_split_block(virtual, long_only, paper_map, as_of) if long_only else None),
     }
 
 

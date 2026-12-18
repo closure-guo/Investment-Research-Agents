@@ -121,9 +121,7 @@ def run_gates(
             attempts += 1
             if gate.after_retry is not None:
                 decision = gate.after_retry(decision, state, list(initial))
-            missing = (
-                list(gate.missing(decision, state)) if gate.applies(decision, state) else []
-            )
+            missing = list(gate.missing(decision, state)) if gate.applies(decision, state) else []
         outcome.missing = list(missing)
         if gate.resolve is not None:
             gate.resolve(decision, state, list(initial), list(missing), outcome)
@@ -142,9 +140,7 @@ def run_gates(
 # ── 终稿价位/理由/再评估/触发位门禁 ──────────────────────────────────────
 
 
-def _price_annotate(
-    decision: Any, state: dict, outcome: GateOutcome, cause: str
-) -> str | None:
+def _price_annotate(decision: Any, state: dict, outcome: GateOutcome, cause: str) -> str | None:
     missing = final_price_missing(decision)
     if missing:
         return f"{cause}后终稿价位缺失：{'、'.join(missing)}（未再次打回，如实标注）"
@@ -208,21 +204,12 @@ def inaction_rationale_gate() -> Gate:
             return None
         names = "、".join(missing)
         if cause == "再评估重试":
-            return (
-                "再评估重试后终稿改为非执行动作且理由缺失："
-                f"{names}（未再次打回，如实标注）"
-            )
+            return f"再评估重试后终稿改为非执行动作且理由缺失：{names}（未再次打回，如实标注）"
         if cause == "触发位重试":
             return f"触发位重试后终稿理由缺失：{names}（未再次打回，如实标注）"
         if cause == "价位交叉校验重试":
-            return (
-                "价位交叉校验重试后终稿为非执行动作且理由缺失："
-                f"{names}（未再次打回，如实标注）"
-            )
-        return (
-            "终稿复核降级后改为非执行动作且理由缺失："
-            f"{names}（未再次打回，如实标注）"
-        )
+            return f"价位交叉校验重试后终稿为非执行动作且理由缺失：{names}（未再次打回，如实标注）"
+        return f"终稿复核降级后改为非执行动作且理由缺失：{names}（未再次打回，如实标注）"
 
     return Gate(
         name=INACTION_GATE,
@@ -253,21 +240,16 @@ def reeval_triggers_gate() -> Gate:
         if cause == "价位交叉校验重试":
             return "价位交叉校验重试后终稿未申报再评估触发条件（未再次打回，如实标注）"
         if cause == "终稿复核降级":
-            return outcome.note or (
-                "终稿复核降级后 reeval_triggers 为空（未再次打回，如实标注）"
-            )
+            return outcome.note or ("终稿复核降级后 reeval_triggers 为空（未再次打回，如实标注）")
         return None
 
     return Gate(
         name=REEVAL_GATE,
         state_key="final_reeval_check",
         applies=lambda decision, state: (
-            str(getattr(decision, "action", "")) in ("buy", "sell")
-            and not decision.reeval_triggers
+            str(getattr(decision, "action", "")) in ("buy", "sell") and not decision.reeval_triggers
         ),
-        missing=lambda decision, state: (
-            ["reeval_triggers"] if not decision.reeval_triggers else []
-        ),
+        missing=lambda decision, state: ["reeval_triggers"] if not decision.reeval_triggers else [],
         feedback=lambda decision, state, missing: (
             "【再评估触发条件打回】buy/sell 终稿必须结构化申报再评估触发条件"
             "（退出后监控机制），当前 reeval_triggers 为空，缺失：reeval_triggers。"
@@ -378,13 +360,9 @@ def decision_price_gate(
         )
         if worse:
             outcome.result = "fail"
-            outcome.note = (
-                f"已打回仍恶化（新增异常文本或条数增加）：{len(residual)} 条残留"
-            )
+            outcome.note = f"已打回仍恶化（新增异常文本或条数增加）：{len(residual)} 条残留"
         else:
-            outcome.note = (
-                f"打回后残留 {len(residual)} 条未清零（未恶化，放行待人工终裁）"
-            )
+            outcome.note = f"打回后残留 {len(residual)} 条未清零（未恶化，放行待人工终裁）"
 
     return Gate(
         name=PRICE_CROSS_CHECK_GATE,

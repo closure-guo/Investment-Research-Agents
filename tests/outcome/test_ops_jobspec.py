@@ -71,9 +71,7 @@ def test_long_task_kind_not_in_job_ids():
 def test_post_step_registered_for_research_report_inbox():
     spec = SPEC_BY_ID["research_report_inbox_daily"]
     assert spec.post_step == "finance_agent.api:submit_report_trigger_batch"
-    assert all(
-        s.post_step is None for s in JOB_SPECS if s.id != "research_report_inbox_daily"
-    )
+    assert all(s.post_step is None for s in JOB_SPECS if s.id != "research_report_inbox_daily")
 
 
 def test_execute_run_success_failure_and_ownership(tmp_path):
@@ -84,9 +82,7 @@ def test_execute_run_success_failure_and_ownership(tmp_path):
         seen.append(jobs.active_run_ids(db_path=db))
         return {"value": 1}
 
-    out = jobs.execute_run(
-        "integrity_check", kind="manual", source="manual", func=ok, db_path=db
-    )
+    out = jobs.execute_run("integrity_check", kind="manual", source="manual", func=ok, db_path=db)
     assert out["status"] == "ok" and out["summary"] == {"value": 1}
     assert seen == [frozenset({out["run_id"]})]
     assert jobs.active_run_ids(db_path=db) == frozenset()

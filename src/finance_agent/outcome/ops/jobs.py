@@ -32,7 +32,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from finance_agent.outcome.ops.jobspec import (
     JOB_SPECS,
@@ -52,19 +52,15 @@ logger = logging.getLogger(__name__)
 # JOB_FUNCS 允许测试 monkeypatch.setitem；任务元数据单一真源是 jobspec.JOB_SPECS。
 JOB_IDS: tuple[str, ...] = tuple(spec.id for spec in JOB_SPECS)
 JOB_LABELS: dict[str, str] = {spec.id: spec.label for spec in JOB_SPECS}
-SCHEDULES: dict[str, dict[str, Any]] = {
-    spec.id: dict(spec.schedule) for spec in JOB_SPECS
-}
+SCHEDULES: dict[str, dict[str, Any]] = {spec.id: dict(spec.schedule) for spec in JOB_SPECS}
 
 
 def _resolve_job_func(spec: JobSpec) -> Callable[[], Any]:
     module = importlib.import_module(spec.resolver_module)
-    return getattr(module, spec.resolver)
+    return cast(Callable[[], Any], getattr(module, spec.resolver))
 
 
-JOB_FUNCS: dict[str, Callable[[], Any]] = {
-    spec.id: _resolve_job_func(spec) for spec in JOB_SPECS
-}
+JOB_FUNCS: dict[str, Callable[[], Any]] = {spec.id: _resolve_job_func(spec) for spec in JOB_SPECS}
 
 
 class JobAlreadyRunning(RuntimeError):  # noqa: N818 —— 名称是实施计划约定的跨任务接口
