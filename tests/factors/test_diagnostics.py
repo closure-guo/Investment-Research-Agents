@@ -189,7 +189,7 @@ def test_diagnostics_scheduler_wiring(monkeypatch) -> None:
 
     from finance_agent.outcome import scheduler as sched
 
-    assert callable(sched._factor_diagnostics_job)
+    assert callable(sched._JOB_WRAPPERS["factor_diagnostics_daily"])
     assert sched._cron_for("factor_diagnostics_daily")
     monkeypatch.setattr(sched, "_scheduler", None)
     mock_sched = MagicMock()
