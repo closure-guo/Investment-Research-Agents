@@ -20,7 +20,7 @@
 | evals/backtest/results/formal-2026q3.md | ![active](badge:active) | — |
 | evals/backtest/results/pilot-2023-shock.md | ![active](badge:active) | — |
 
-## 未标注生命周期（22 份）
+## 未标注生命周期（23 份）
 
 - docs/evals/2026-09-25-回测正式批申报.md
 - docs/evals/2026-10-05-多Agent对单Agent选型调研.md
@@ -33,6 +33,7 @@
 - docs/evals/2026-10-31-因子供给判效读数.md
 - docs/evals/2026-12-08-L2综合分前向排序读数.md
 - docs/evals/2026-12-08-定向改进试点读数.md
+- docs/evals/2026-12-19-方向判断预测力终裁.md
 - docs/evals/dataset-baseline.md
 - docs/evals/decision-buy-gates-regression-2026-11-07.md
 - docs/evals/decision-stability-offline-20261002.md
