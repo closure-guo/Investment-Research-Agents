@@ -52,6 +52,7 @@
 - [2026-09-02-评估体系开机与coverage-v3记录.md](evals/2026-09-02-评估体系开机与coverage-v3记录.md) — 开机与 coverage-v3 记录
 - [2026-09-03-消融n10权威结果.md](evals/2026-09-03-消融n10权威结果.md) — 消融 n10 权威结果
 - [perf-baseline.json](evals/perf-baseline.json) — 性能基线数据
+- [2026-12-26-llm-agent-alpha-cross-validation/](evals/2026-12-26-llm-agent-alpha-cross-validation/README.md) — LLM 投研智能体超额收益：外部实验证据 × 本项目预测力终裁的交叉验证（调研资料与可视化报告 `report.html`，从该目录 README 读起）
 
 ### `incidents/` — 系统性问题档案（001-025）
 每条一个编号文档，`incidents/README.md` 为分类索引。排查 bug 时先查此处是否有同源问题。
