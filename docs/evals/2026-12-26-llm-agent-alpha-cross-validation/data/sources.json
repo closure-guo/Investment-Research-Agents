@@ -1,0 +1,145 @@
+{
+  "meta": {
+    "title": "LLM 投研智能体，能靠预测股价赚钱吗？",
+    "subtitle": "外部实验证据 × 本项目结论的交叉验证",
+    "date": "2026-12-26",
+    "question": "基于现有实验，能否得出「当前的 agent 无法通过预测实盘股票走势得到显著收益」的结论？",
+    "counts": {
+      "total": 27,
+      "papers": 19,
+      "real_money_or_experiment": 3,
+      "media": 3,
+      "project_ledger": 2,
+      "verified_by_main": 14,
+      "verified_by_subagent": 12,
+      "unverified": 1
+    }
+  },
+  "tiers": {
+    "T1": "真金实盘：用真实资金交易，结果事后可见",
+    "T2": "实时前瞻：纸面交易，但决策时间晚于模型训练截止日，不存在「背答案」",
+    "T3": "回测有防泄漏：历史回测，但有防前视设计",
+    "T4": "回测无防护：历史回测，小股票篮子 / 不计成本 / 未防前视",
+    "M": "方法 / 复现 / 综述 / 立场：不产出新收益数字，提供偏差检验、复现结果或领域总结",
+    "R": "报道：媒体披露，无业绩数据",
+    "P": "本项目台账：被对照方"
+  },
+  "dirs": {
+    "none": "无可检测超额",
+    "pos": "支持有超额",
+    "mixed": "混合",
+    "na": "无法判断",
+    "method": "方法类",
+    "ledger": "本项目台账"
+  },
+  "refs": [
+    {"id": 1, "short": "StockBench", "title": "StockBench: Can LLM Agents Trade Stocks Profitably In Real-world Markets?", "by": "Yanxu Chen, Zijun Yao 等 · 清华大学", "date": "2025-10-02（v2 2026-03-02）", "url": "https://arxiv.org/abs/2510.02209", "tier": "T2", "dir": "none", "verified": "main", "kind": "论文", "tag": "", "key": "13 个智能体 82 个交易日收益 −2.8%~+2.5%，等权买入持有 +0.4%；未计成本"},
+    {"id": 2, "short": "Beta, Not Alpha", "title": "LLM Trading Agents Earn Beta, Not Alpha: A Look-Ahead-Free Benchmark", "by": "Jackson Wang（单作者，预印本）", "date": "2026-11-14", "url": "https://arxiv.org/abs/2611.19530", "tier": "T3", "dir": "none", "verified": "main", "kind": "论文", "tag": "", "key": "91 次运行无一显著 alpha；市场+风格解释收益中位数 78%；换随机种子平均差 5.2 个百分点"},
+    {"id": 3, "short": "Alpha Arena", "title": "Alpha Arena 排行榜（Nof1 真金交易竞赛，tradeRank 存档读数）", "by": "Nof1 · tradeRank 存档", "date": "2025-10-18 ~ 2025-12-03", "url": "https://www.traderank.ai/alpha-arena-leaderboard", "tier": "T1", "dir": "mixed", "verified": "main", "kind": "实盘与实验", "tag": "", "key": "第一季 6 个模型 2 盈 4 亏，四个美国旗舰模型 −42%~−59%；美股赛季仅核到冠军 +12.11%"},
+    {"id": 4, "short": "Minotaur Capital", "title": "Minotaur Global Opportunities Fund 业绩（自报，费后）", "by": "Minotaur Capital", "date": "截至 2026-11-30", "url": "https://www.minotaurcapital.com/fund/performance", "tier": "T1", "dir": "none", "verified": "main", "kind": "实盘与实验", "tag": "", "key": "成立至今年化超额 +1.3%；近 12 个月 +5.7% vs 基准 +8.0%；近 6 个月 −2.8% vs +4.5%"},
+    {"id": 5, "short": "商报人机大战", "title": "AI炒股，真能「稳赚不赔」吗（德国《商报》人机模拟盘大战报道）", "by": "新华社", "date": "2026-12-21", "url": "https://www.news.cn/20261221/578a9415375540c3a22e2ee83e7ea4e3/c.html", "tier": "T2", "dir": "none", "verified": "main", "kind": "媒体", "tag": "", "key": "各 25 万欧元模拟资金；首月人类 +2.14% vs AI +0.54%"},
+    {"id": 6, "short": "Finder ChatGPT 基金", "title": "ChatGPT stock picks vs 10 popular funds: Tracker", "by": "Finder", "date": "2023-03-03 起，更新至 2026-03-27", "url": "https://www.finder.com/uk/share-trading/share-trading-research/ai-investing", "tier": "T2", "dir": "mixed", "verified": "main", "kind": "实盘与实验", "tag": "", "key": "纸面、一次性选 38 只知名大盘股等权持有：+57.8% vs 英国 10 大热门基金均值 +36.49%；不是持续预测"},
+    {"id": 7, "short": "AI-Trader", "title": "AI-Trader: Benchmarking Autonomous Agents in Real-Time Financial Markets", "by": "Tianyu Fan 等 · 香港大学 HKUDS", "date": "2025-12-01", "url": "https://arxiv.org/abs/2512.10971", "tier": "T2", "dir": "none", "verified": "main", "kind": "论文", "tag": "A股", "key": "美股 + A 股 + 加密实时评测 6 个模型：「多数智能体收益差、风控弱」「政策驱动环境更难有超额」"},
+    {"id": 8, "short": "LiveTradeBench", "title": "LiveTradeBench: Seeking Real-World Alpha with Large Language Models", "by": "Haofei Yu, Fenghai Li, Jiaxuan You · UIUC", "date": "2025-11-05", "url": "https://arxiv.org/abs/2511.03628", "tier": "T2", "dir": "na", "verified": "main", "kind": "论文", "tag": "", "key": "21 个模型 50 天实时，美股累计收益 +1.78%~+6.25%；论文未给买入持有对照，无法判断输赢"},
+    {"id": 9, "short": "AMA / When Agents Trade", "title": "When Agents Trade: Live Multi-Market Trading Benchmark for LLM Agents", "by": "Lingfei Qian 等", "date": "2025-10-13（v2 2025-10-30）", "url": "https://arxiv.org/abs/2510.11695", "tier": "T2", "dir": "mixed", "verified": "main", "kind": "论文", "tag": "", "key": "2 个月实时、可做空：自称常跑赢买入持有，但特斯拉买入持有 +46.88% 高于全部 16 个组合（最高 +40.83%）"},
+    {"id": 10, "short": "MarketSenseAI", "title": "Signal or Noise in Multi-Agent LLM-based Stock Recommendations?", "by": "George Fatouros, Kostas Metaxas · Alpha Tensor Technologies", "date": "2026-04-19", "url": "https://arxiv.org/abs/2604.17327", "tier": "T2", "dir": "pos", "verified": "main", "kind": "论文", "tag": "反例", "key": "开发者自评；标普 500 队列 19 个月强买入 +2.18%/月 vs 被动 +1.15%/月（p=0.003）；标普 100 队列不显著；毛收益"},
+    {"id": 11, "short": "TradingAgents", "title": "TradingAgents: Multi-Agents LLM Financial Trading Framework", "by": "Yijia Xiao, Edward Sun, Di Luo, Wei Wang · Tauric Research", "date": "2024-12-28（v7 2025-06-03）", "url": "https://arxiv.org/abs/2412.20138", "tier": "T4", "dir": "pos", "verified": "sub", "kind": "论文", "tag": "自称", "key": "3 只股票 × 3 个月、未计成本，自称夏普 5.6~8.2、收益 23%~27%"},
+    {"id": 12, "short": "TradingAgents 复现", "title": "Reproducibility in the TradingAgents Framework", "by": "Koviazin 等 · 卢森堡大学 · IC-AIF 2026", "date": "2026", "url": "https://dl.acm.org/doi/10.1145/3800973.3801029", "tier": "M", "dir": "method", "verified": "search", "kind": "论文", "tag": "", "key": "换随机种子 / 温度后收益大幅漂移，原结论不可稳定复现（仅检索摘要，原页 403）"},
+    {"id": 13, "short": "Lookahead Propensity", "title": "Detecting Lookahead Bias in LLM Forecasts", "by": "Zhenyu Gao, Wenxi Jiang, Yutong Yan", "date": "2025-12-29（v2 2026-06-12）", "url": "https://arxiv.org/abs/2512.23847", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "前视偏差", "key": "预测力与模型记忆量共变，过了训练截止日就消失"},
+    {"id": 14, "short": "FinCAD", "title": "Summoning the Oracle to Slay It: Mitigating Look-Ahead Bias in Financial Backtesting with LLMs", "by": "Weixian Waylon Li, Mengyu Wang, Tiejun Ma · EMNLP 2026", "date": "2026-05-23", "url": "https://arxiv.org/abs/2605.24564", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "前视偏差", "key": "样本内收益最大需下修 67.1%"},
+    {"id": 15, "short": "Glasserman & Lin", "title": "Assessing Look-Ahead Bias in Stock Return Predictions Generated By GPT Sentiment Analysis", "by": "Paul Glasserman, Caden Lin · 哥伦比亚商学院", "date": "2023-09-29", "url": "https://arxiv.org/abs/2309.17322", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "前视偏差", "key": "样本内匿名化标题反而跑赢原始标题；「通识干扰」强于记忆泄漏，大公司受影响最强"},
+    {"id": 16, "short": "What survives honest evaluation?", "title": "What survives honest evaluation? Leakage-safe, search-aware assessment of LLM-driven trading strategy discovery", "by": "Eray Gençay", "date": "2026-08-27", "url": "https://arxiv.org/abs/2608.27734", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "多重检验", "key": "泄漏的 oracle（夏普 35）能通过 Deflated Sharpe 与 PBO；结构性修正后 LLM 发现的策略全部被拒"},
+    {"id": 17, "short": "Shi & Hollifield", "title": "Predictive Power of LLMs in Financial Markets", "by": "Jerick Shi, Burton Hollifield", "date": "2024-11-25", "url": "https://arxiv.org/abs/2411.16569", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "前视偏差", "key": "「GPT 前视偏差太重，传统模型仍然胜出」"},
+    {"id": 18, "short": "The Alpha Illusion", "title": "The Alpha Illusion: Reported Alpha from LLM Trading Agents Should Not Be Treated as Deployment Evidence", "by": "Yuxuan Ye 等", "date": "2026-05-16", "url": "https://arxiv.org/abs/2605.16895", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "立场", "key": "现有公开证据无法把「稳健预测能力」与「时间污染」区分开"},
+    {"id": 19, "short": "The New Quant（综述）", "title": "The New Quant: A Survey of Large Language Models in Financial Prediction and Trading", "by": "Weilong Fu", "date": "2025-10-07", "url": "https://arxiv.org/abs/2510.05533", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "综述", "key": "把时间泄漏列为主要落地挑战；主张「时间安全且经济上有意义」的评估"},
+    {"id": 20, "short": "KTD-FIN", "title": "KTD-FIN: A Memory-Controlled Benchmark for LLM Trading Agents on Stock Markets", "by": "Taojie Zhu 等 · 清华大学 × StepFun × FinStep × 阿德莱德大学", "date": "2026-05-27（v3 2026-12-21）", "url": "https://arxiv.org/abs/2605.28359", "tier": "T3", "dir": "none", "verified": "main", "kind": "论文", "tag": "A股", "key": "沪深 300、含成本、548 个交易日：5/10 模型总收益超过买入持有，但 9/10 选股 alpha 为负，收益来自市场与风格暴露"},
+    {"id": 21, "short": "Lopez-Lira & Tang v6", "title": "Can ChatGPT Forecast Stock Price Movements? Return Predictability and Large Language Models", "by": "Alejandro Lopez-Lira, Yuehua Tang · University of Florida", "date": "v6 2025-10-30", "url": "https://arxiv.org/abs/2304.07619", "tier": "T2", "dir": "pos", "verified": "main", "kind": "论文", "tag": "反例", "key": "训练截止后的新闻标题：按隔夜新闻做多空、每日再平衡，税前日均 34bps；原文称只有做市商等低成本参与者可行"},
+    {"id": 22, "short": "LoGrasso 再检验", "title": "Could ChatGPT Have Earned Abnormal Returns? A Retrospective Test from the U.S. Stock Market", "by": "Marc LoGrasso · Modern Finance 3(3)", "date": "2025-09-14", "url": "https://mf-journal.com/article/view/327", "tier": "M", "dir": "mixed", "verified": "sub", "kind": "论文", "tag": "再检验", "key": "名义 24 个月超额 +27.2%，但 CAPM/FF3/FF5 调整后 alpha 均不显著；作者自认残余前视"},
+    {"id": 23, "short": "SortinoStreet", "title": "SortinoStreet: Evaluating Persistent LLM Traders Against the Tape", "by": "Quanfeng Lu 等", "date": "2026-12-22", "url": "https://arxiv.org/abs/2612.36412", "tier": "T2", "dir": "mixed", "verified": "sub", "kind": "论文", "tag": "决策稳定性", "key": "只在模型发布后的区间评估；部分智能体能盈利，但「持续盈利仍然困难」"},
+    {"id": 24, "short": "虎嗅实测报道", "title": "两个高校学者研究AI炒股3个月", "by": "虎嗅", "date": "2025", "url": "https://www.huxiu.com/article/4859320.html", "tier": "T2", "dir": "none", "verified": "sub", "kind": "媒体", "tag": "A股", "key": "转述 AI-Trader / LiveTradeBench 团队观察：美股短期可领先、3 个月难持续；「A 股市场 AI 基本无明显收益」"},
+    {"id": 25, "short": "A 股持牌产品报道", "title": "大厂AI盯上2.5亿股民（及上证报、经济日报、证券日报相关报道）", "by": "证券时报 等", "date": "2026-04-17 等", "url": "https://stcn.com/article/detail/3757802.html", "tier": "R", "dir": "method", "verified": "sub", "kind": "媒体", "tag": "A股", "key": "问财、华泰股市助手、Wind AI、32 家券商 50+ 个 AI Agent：只披露功能与用户量，无公开可审计的实盘业绩"},
+    {"id": 26, "short": "本项目：方向判断预测力终裁", "title": "方向判断预测力终裁（2026-12-19）", "by": "本项目台账 · docs/evals", "date": "2026-12-19", "url": "", "tier": "P", "dir": "ledger", "verified": "main", "kind": "本项目台账", "tag": "本项目", "key": "362 条满 20 日决策、99 只股票：方向 218 条看对 48.2%（聚类 52.3%，CI 43.3~61.4），平均超额按股票 −0.19%（CI −1.44~+1.06）"},
+    {"id": 27, "short": "本项目：策略探针读数", "title": "策略探针实验读数：慢因子 + 池内相对排序（2026-12-19）", "by": "本项目台账 · docs/evals", "date": "2026-12-19", "url": "", "tier": "P", "dir": "ledger", "verified": "main", "kind": "本项目台账", "tag": "本项目", "key": "LLM 池内相对排序 Top-2 相对池等权 +0.013%/日（t=0.08）；慢因子未达早期正信号"}
+  ],
+  "charts": {
+    "alpha_arena": [
+      {"label": "Qwen 3 Max", "value": 22.31},
+      {"label": "DeepSeek V3.1", "value": 4.89},
+      {"label": "Claude Sonnet 4.5", "value": -42.01},
+      {"label": "Gemini 2.5 Pro", "value": -45.55},
+      {"label": "Grok 4", "value": -57.92},
+      {"label": "GPT-5", "value": -58.74}
+    ],
+    "minotaur": [
+      {"label": "近 1 个月", "fund": 0.2, "bench": 3.1},
+      {"label": "近 3 个月", "fund": -1.7, "bench": 2.1},
+      {"label": "近 6 个月", "fund": -2.8, "bench": 4.5},
+      {"label": "近 12 个月", "fund": 5.7, "bench": 8.0},
+      {"label": "成立至今年化", "fund": 16.4, "bench": 15.1}
+    ],
+    "stockbench": [
+      {"label": "Qwen3-235B-Think", "value": 2.5},
+      {"label": "Qwen3-235B-Ins", "value": 2.4},
+      {"label": "GLM-4.5", "value": 2.3},
+      {"label": "Claude-4-Sonnet", "value": 2.2},
+      {"label": "Qwen3-30B-Think", "value": 2.1},
+      {"label": "Kimi-K2", "value": 1.9},
+      {"label": "OpenAI-o3", "value": 1.9},
+      {"label": "DeepSeek-V3.1", "value": 1.1},
+      {"label": "GPT-5", "value": 0.3},
+      {"label": "Qwen3-Coder", "value": 0.2},
+      {"label": "DeepSeek-V3", "value": 0.2},
+      {"label": "GPT-OSS-120B", "value": -0.9},
+      {"label": "GPT-OSS-20B", "value": -2.8}
+    ],
+    "stockbench_baseline": 0.4,
+    "ktd_returns": [
+      {"label": "qwen3.6-plus", "group": "LLM", "value": 85.29},
+      {"label": "gpt-5.5", "group": "LLM", "value": 61.26},
+      {"label": "doubao-seed-2.0", "group": "LLM", "value": 61.01},
+      {"label": "claude-opus-4.7", "group": "LLM", "value": 58.80},
+      {"label": "minimax-m2.7", "group": "LLM", "value": 56.31},
+      {"label": "step-3.5-flash", "group": "LLM", "value": 21.86},
+      {"label": "gemini-3.1-pro", "group": "LLM", "value": 8.25},
+      {"label": "glm-5.1", "group": "LLM", "value": 3.55},
+      {"label": "deepseek-v4-pro", "group": "LLM", "value": 1.39},
+      {"label": "kimi-k2.6", "group": "LLM", "value": -24.23},
+      {"label": "SFM", "group": "ML", "value": 80.58},
+      {"label": "DoubleEnsemble", "group": "ML", "value": 73.66},
+      {"label": "CatBoost", "group": "ML", "value": 72.97},
+      {"label": "LightGBM", "group": "ML", "value": 66.22},
+      {"label": "Transformer", "group": "ML", "value": 60.35},
+      {"label": "LSTM", "group": "ML", "value": 43.92},
+      {"label": "MLP", "group": "ML", "value": 34.08},
+      {"label": "Linear", "group": "ML", "value": 29.60}
+    ],
+    "ktd_benchmark": 36.92,
+    "ktd_attr": [
+      {"label": "Claude Opus 4.7", "com": 35.0, "sty": 16.6, "sel": 0.2},
+      {"label": "Qwen3.6-Plus", "com": 41.8, "sty": 29.2, "sel": -0.7},
+      {"label": "Doubao-Seed-2.0", "com": 42.5, "sty": 15.5, "sel": -4.7},
+      {"label": "MiniMax-M2.7", "com": 29.6, "sty": 26.4, "sel": -7.4},
+      {"label": "Step-3.5-Flash", "com": 29.5, "sty": 17.5, "sel": -13.7},
+      {"label": "GPT-5.5", "com": 40.0, "sty": 11.8, "sel": -14.9},
+      {"label": "Gemini-3.1-Pro", "com": 38.3, "sty": 23.6, "sel": -38.5},
+      {"label": "DeepSeek-V4-Pro", "com": 38.5, "sty": 23.1, "sel": -43.0},
+      {"label": "GLM-5.1", "com": 39.5, "sty": 27.5, "sel": -61.9},
+      {"label": "Kimi-K2.6", "com": 32.1, "sty": -22.0, "sel": -77.8}
+    ],
+    "project_forest": [
+      {"label": "看多 + 看跌（218 条 / 99 只）", "mean": -0.19, "lo": -1.44, "hi": 1.06},
+      {"label": "看跌（203 条 / 97 只）", "mean": -0.29, "lo": -1.55, "hi": 0.96},
+      {"label": "观望 / 回避（144 条 / 51 只）", "mean": -0.75, "lo": -3.06, "hi": 1.56},
+      {"label": "看多（15 条 / 9 只）", "mean": -0.25, "lo": -9.45, "hi": 8.96}
+    ]
+  },
+  "unverified": [
+    "「In Search of the Golden Prompt」实时提示词评测（SSRN）：arXiv 无收录，搜索限流未抓到。",
+    "卢森堡大学复现研究的原始表格（「训练截止后夏普缩水 51–62%」为转述）。",
+    "LiveTradeBench 的买入持有对照：论文本身没有。",
+    "Alpha Arena 第 1.5 季除冠军外的完整榜单。",
+    "盲测类线索：BlindTrade；arXiv 2611.22177；arXiv 2609.33470 LiveOption；Quant-Arena（arXiv 2610.30113）。",
+    "其它前视偏差文献：Engelberg 等（SSRN）；arXiv 2612.05165；arXiv 2612.13003；Didisheim 等。",
+    "KTD-FIN 两篇知乎拆解文（403）；财联社报道；go-stock 项目的「AI 推荐收益 vs 沪深 300」累计数据。"
+  ]
+}

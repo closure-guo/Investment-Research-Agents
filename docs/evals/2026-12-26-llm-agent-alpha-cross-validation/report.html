@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>LLM 投研智能体，能靠预测股价赚钱吗？· 深度研究报告（2026-12-26）</title>
+<meta name="description" content="外部实验证据 × 本项目结论的交叉验证：LLM 投研 / 交易智能体能否靠预测股价获得显著收益。">
+<style>
+:root{
+  --bg:#f6f5f1; --paper:#fff; --ink:#16181d; --ink2:#4a4f59; --ink3:#8b909b; --line:#e6e3db; --line2:#efede7;
+  --accent:#2452e0; --accent-ink:#1b3fb3; --accent-bg:#edf1fe;
+  --pos:#c2410c; --pos-bg:#fff3ea; --none:#0f766e; --none-bg:#e9f6f3; --mixed:#a16207; --mixed-bg:#fdf5e1; --na:#5b6270; --na-bg:#f0f1f4;
+  --t1:#9a3412; --t1-bg:#fbeee6; --t2:#1d4ed8; --t2-bg:#e9eefc; --t3:#0f766e; --t3-bg:#e6f4f1; --t4:#5b6270; --t4-bg:#eff0f3; --tm:#6d28d9; --tm-bg:#f1ebfb;
+  --sidebar:288px; --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif;
+  --mono:"SF Mono",ui-monospace,"Cascadia Mono",Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.9;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.progress{position:fixed;top:0;left:0;height:3px;width:0;background:var(--accent);z-index:60}
+.menu-btn{display:none;position:fixed;top:14px;left:14px;z-index:50;padding:7px 14px;border-radius:999px;border:1px solid var(--line);background:var(--paper);color:var(--ink);font:600 13px var(--sans);cursor:pointer;box-shadow:0 2px 10px rgba(22,24,29,.08)}
+.overlay{display:none;position:fixed;inset:0;background:rgba(22,24,29,.35);z-index:35}
+.sidebar{position:fixed;inset:0 auto 0 0;width:var(--sidebar);background:#fbfaf7;border-right:1px solid var(--line);display:flex;flex-direction:column;z-index:40}
+.brand{padding:22px 22px 16px;border-bottom:1px solid var(--line2)}
+.brand .mark{display:flex;align-items:center;gap:10px;font-size:12px;font-weight:700;letter-spacing:.14em;color:var(--accent-ink)}
+.brand .mark svg{flex:none}
+.brand .bt{margin-top:10px;font-size:14px;font-weight:700;line-height:1.5;color:var(--ink)}
+.sidebar nav{flex:1;overflow:auto;padding:12px}
+.sidebar nav a{display:flex;gap:8px;align-items:baseline;padding:7px 10px;border-radius:8px;color:var(--ink2);font-size:13.5px;line-height:1.5}
+.sidebar nav a:hover{background:var(--line2);text-decoration:none}
+.sidebar nav a i{font-style:normal;font-family:var(--mono);font-size:11px;color:var(--ink3);min-width:22px;flex:none}
+.sidebar nav a.active{background:var(--accent-bg);color:var(--accent-ink);font-weight:700}
+.sidebar nav a.active i{color:var(--accent)}
+.sfoot{padding:14px 22px 18px;border-top:1px solid var(--line2);font-size:12px;color:var(--ink3);line-height:1.75}
+main{margin-left:var(--sidebar)}
+.wrap{max-width:900px;margin:0 auto;padding:56px 56px 110px}
+.eyebrow{font-size:12.5px;letter-spacing:.14em;color:var(--accent-ink);font-weight:700}
+h1{font-size:44px;line-height:1.2;letter-spacing:-.01em;margin:14px 0 18px;font-weight:800}
+.lead{font-size:18px;color:var(--ink2);line-height:1.85;margin:0 0 22px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{font-size:12.5px;padding:4px 11px;border:1px solid var(--line);border-radius:999px;background:var(--paper);color:var(--ink2)}
+.chip.warn{border-color:#f0c9a8;background:var(--pos-bg);color:var(--pos)}
+.block{margin-top:76px}
+h2{font-size:26px;line-height:1.35;margin:0 0 18px;font-weight:800;display:flex;gap:14px;align-items:baseline}
+h2 .num{font-family:var(--mono);font-size:12px;color:var(--accent-ink);font-weight:700;letter-spacing:.08em;flex:none;padding-top:5px}
+h3{font-size:19px;margin:36px 0 10px;font-weight:800}
+h4{font-size:15.5px;margin:20px 0 6px;font-weight:700}
+p{margin:0 0 14px}
+ul,ol{margin:0 0 14px;padding-left:22px}
+li{margin:4px 0}
+.cards{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:22px 22px 18px;box-shadow:0 1px 2px rgba(22,24,29,.04)}
+.card .stamp{display:inline-block;font-size:12px;font-weight:700;padding:3px 11px;border-radius:999px;margin-bottom:12px}
+.card.ok .stamp{background:var(--none-bg);color:var(--none)}
+.card.no .stamp{background:var(--pos-bg);color:var(--pos)}
+.card.match .stamp{background:var(--accent-bg);color:var(--accent-ink)}
+.card h3{margin:0 0 8px;font-size:17px}
+.card p{font-size:14.5px;line-height:1.85;color:var(--ink2);margin:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:22px}
+.kpi{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.kpi .v{font-size:34px;font-weight:800;letter-spacing:-.02em;line-height:1.15;font-variant-numeric:tabular-nums}
+.kpi .v .of{font-size:18px;color:var(--ink3);font-weight:700}
+.kpi .l{font-size:12.5px;color:var(--ink2);margin-top:6px;line-height:1.6}
+.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--paper);margin:14px 0 20px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line2);vertical-align:top;line-height:1.7}
+th{font-size:12.5px;color:var(--ink3);font-weight:700;background:#fbfaf7;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td.yes{color:var(--none);font-weight:700;white-space:nowrap}
+td.center,th.center{text-align:center}
+.figure{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:18px 18px 12px;margin:18px 0}
+.figure svg{width:100%;height:auto;display:block;font-family:var(--sans)}
+.figure .cap{font-size:13px;color:var(--ink2);margin-top:8px;line-height:1.7}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;color:var(--ink2);margin:0 0 6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.callout{border-left:3px solid var(--accent);background:var(--accent-bg);border-radius:0 12px 12px 0;padding:14px 18px;margin:18px 0;font-size:14.5px;line-height:1.85}
+.callout p:last-child{margin-bottom:0}
+.callout.warn{border-color:var(--pos);background:var(--pos-bg)}
+.callout.plain{border-color:var(--ink3);background:#fbfaf7}
+.badge{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:6px;white-space:nowrap;line-height:1.6}
+.b-T1{background:var(--t1-bg);color:var(--t1)} .b-T2{background:var(--t2-bg);color:var(--t2)} .b-T3{background:var(--t3-bg);color:var(--t3)} .b-T4{background:var(--t4-bg);color:var(--t4)} .b-M{background:var(--tm-bg);color:var(--tm)} .b-R{background:var(--t4-bg);color:var(--t4)} .b-P{background:var(--accent-bg);color:var(--accent-ink)}
+.d-none{background:var(--none-bg);color:var(--none)} .d-pos{background:var(--pos-bg);color:var(--pos)} .d-mixed{background:var(--mixed-bg);color:var(--mixed)} .d-na{background:var(--na-bg);color:var(--na)} .d-method{background:var(--tm-bg);color:var(--tm)} .d-ledger{background:var(--accent-bg);color:var(--accent-ink)}
+.v-main{color:var(--none);font-weight:700;white-space:nowrap} .v-sub{color:var(--mixed);font-weight:700;white-space:nowrap} .v-search{color:var(--pos);font-weight:700;white-space:nowrap}
+.cites{white-space:nowrap}
+.cite{display:inline-block;font-size:11px;font-weight:700;line-height:1.6;padding:0 5px;margin:0 1px;border-radius:5px;background:var(--accent-bg);color:var(--accent-ink);vertical-align:2px;position:relative;cursor:pointer}
+.cite:hover{background:var(--accent);color:#fff;text-decoration:none}
+.cite:hover::after{content:attr(data-t);position:absolute;left:50%;bottom:calc(100% + 7px);transform:translateX(-50%);background:var(--ink);color:#fff;font-size:12px;font-weight:500;padding:6px 10px;border-radius:8px;white-space:nowrap;z-index:70;pointer-events:none}
+.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 10px;font-size:13px}
+.filters .lab{color:var(--ink3);font-size:12px;margin-right:2px}
+.fchip{font-size:12.5px;padding:4px 11px;border:1px solid var(--line);border-radius:999px;background:var(--paper);color:var(--ink2);cursor:pointer;font-family:inherit;line-height:1.6}
+.fchip:hover{border-color:var(--ink3);text-decoration:none}
+.fchip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.matrix td.num{font-family:var(--mono);font-size:12px;color:var(--ink3);white-space:nowrap}
+.matrix td.key{font-size:13px;color:var(--ink2);min-width:240px;line-height:1.65}
+.matrix td.src{min-width:120px}
+.matrix td.src b{display:block}
+.matrix .tag{font-size:11px;color:var(--ink3);margin-left:4px}
+.terms{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:14px 0 6px}
+dl{margin:0}
+.term{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-size:14px;line-height:1.75}
+.term dt{font-weight:700;margin-bottom:4px}
+.term dd{margin:0;color:var(--ink2)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:14px 0}
+.step{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:16px 18px;font-size:14px;line-height:1.75;color:var(--ink2)}
+.step b{display:block;color:var(--ink);margin-bottom:4px}
+.gate{display:grid;grid-template-columns:52px 1fr;gap:16px;background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:20px 22px;margin:14px 0}
+.gate .gn{font-family:var(--mono);font-size:26px;font-weight:800;color:var(--pos);line-height:1.1}
+.gate h4{margin:0 0 6px;font-size:16.5px}
+.gate p{font-size:14.5px;line-height:1.85;color:var(--ink2);margin:0}
+.finds{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin:14px 0}
+.find{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.find .fv{font-size:28px;font-weight:800;letter-spacing:-.02em;color:var(--accent-ink);line-height:1.15}
+.find .fl{font-size:13px;color:var(--ink2);margin-top:6px;line-height:1.65}
+.calc{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:20px 22px}
+.calc .row{display:grid;grid-template-columns:210px 1fr 120px;gap:14px;align-items:center;margin-bottom:12px;font-size:14px}
+.calc input[type=range]{width:100%;accent-color:var(--accent)}
+.calc .out{font-variant-numeric:tabular-nums;font-weight:800;text-align:right}
+.calc .res{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:14px}
+.calc .box{background:#fbfaf7;border:1px solid var(--line2);border-radius:12px;padding:14px 16px}
+.calc .box .v{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.2}
+.calc .box .l{font-size:12.5px;color:var(--ink2);margin-top:4px;line-height:1.6}
+.need{margin-top:16px}
+.need .lab{font-size:12.5px;color:var(--ink2);display:flex;justify-content:space-between;margin:8px 0 4px}
+.need .bar{height:14px;border-radius:7px;background:var(--line2);overflow:hidden}
+.need .bar i{display:block;height:100%;background:var(--accent)}
+.need .bar.have i{background:var(--none)}
+.refs ol{list-style:none;padding:0;margin:0}
+.ref{display:grid;grid-template-columns:44px 1fr;gap:12px;padding:14px 12px;border-bottom:1px solid var(--line2);border-radius:10px}
+.ref .n{font-family:var(--mono);font-size:13px;color:var(--ink3);padding-top:3px}
+.ref .t{font-weight:700;font-size:14.5px;line-height:1.6}
+.ref .m{font-size:12.5px;color:var(--ink3);margin-top:3px;line-height:1.7}
+.ref .k{font-size:13px;color:var(--ink2);margin-top:5px;line-height:1.7}
+.ref:target,.ref.hl{background:#fff8dc}
+.top-btn{position:fixed;right:22px;bottom:22px;width:42px;height:42px;border-radius:50%;border:1px solid var(--line);background:var(--paper);color:var(--ink);font-size:16px;cursor:pointer;box-shadow:0 2px 12px rgba(22,24,29,.1);opacity:0;pointer-events:none;transition:opacity .2s;z-index:30}
+.top-btn.show{opacity:1;pointer-events:auto}
+footer{margin-top:70px;padding-top:20px;border-top:1px solid var(--line);font-size:12.5px;color:var(--ink3);line-height:1.8}
+.files li{margin:3px 0;font-size:14px}
+.muted{color:var(--ink3)}
+@media (max-width:1100px){:root{--sidebar:256px}.wrap{padding:44px 36px 100px}}
+@media (max-width:860px){
+  .menu-btn{display:block}.overlay.show{display:block}
+  .sidebar .brand{padding-top:64px}
+  .sidebar{transform:translateX(-100%);transition:transform .22s;box-shadow:0 0 40px rgba(22,24,29,.18)}
+  .sidebar.open{transform:none}
+  main{margin-left:0}.wrap{padding:72px 18px 90px}
+  h1{font-size:31px}.lead{font-size:16px}h2{font-size:22px}
+  .gate{grid-template-columns:1fr}.gate .gn{font-size:22px}
+  .calc .row{grid-template-columns:1fr}.calc .out{text-align:left}
+  .ref{grid-template-columns:34px 1fr}
+}
+@media print{
+  .sidebar,.menu-btn,.overlay,.progress,.top-btn,.actions{display:none!important}
+  main{margin:0}.wrap{max-width:none;padding:0}
+  body{background:#fff;font-size:12.5px}
+  .block{margin-top:36px}.card,.figure,.kpi,.table-wrap,.gate,.find,.step,.term,.calc{box-shadow:none;break-inside:avoid}
+  a{color:inherit}
+  .ref a::after{content:" (" attr(href) ")";font-size:10px;color:#777;font-weight:400;word-break:break-all}
+}
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<button class="menu-btn" id="menuBtn" aria-label="打开目录">☰ 目录</button>
+<div class="overlay" id="overlay"></div>
+
+<aside class="sidebar" id="sidebar" aria-label="目录">
+  <div class="brand">
+    <div class="mark">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="#2452e0"/><path d="M8 7.5h10M8 11.5h10M8 15.5h6.5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="17.6" cy="17.4" r="2.9" stroke="#fff" stroke-width="1.6"/><path d="M19.8 19.6l1.9 1.9" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>
+      深度研究 · DEEP RESEARCH
+    </div>
+    <div class="bt">LLM 投研智能体，能靠预测股价赚钱吗？</div>
+  </div>
+  <nav id="toc">
+    <a href="#verdict"><i>摘要</i>核心结论</a>
+    <a href="#s1"><i>01</i>研究问题怎么拆</a>
+    <a href="#s2"><i>02</i>方法与术语</a>
+    <a href="#s3"><i>03</i>证据全景</a>
+    <a href="#s4"><i>04</i>真金实盘</a>
+    <a href="#s5"><i>05</i>实时前瞻</a>
+    <a href="#s6"><i>06</i>回测与方法论</a>
+    <a href="#s7"><i>07</i>A 股</a>
+    <a href="#s8"><i>08</i>反例</a>
+    <a href="#s9"><i>09</i>与本项目交叉验证</a>
+    <a href="#s10"><i>10</i>样本的算术</a>
+    <a href="#s11"><i>11</i>对本项目的含义</a>
+    <a href="#s12"><i>12</i>局限与未核实</a>
+    <a href="#refs"><i>※</i>参考来源</a>
+    <a href="#appendix"><i>附录</i>调研过程与资料索引</a>
+  </nav>
+  <div class="sfoot">调研日期 2026-12-26<br>来源 27 项 · 论文原文 17 篇<br>只读调研，未改代码、未写生产库</div>
+</aside>
+
+<main>
+<div class="wrap">
+
+<header class="hero" id="hero">
+  <div class="eyebrow">深度研究报告 · 交叉验证</div>
+  <h1>LLM 投研智能体，<br>能靠预测股价赚钱吗？</h1>
+  <p class="lead">27 项外部实验与论文，对照本项目 362 条实盘方向判断。结论：<strong>「没被证明能」可以下；「证明不能」下不了。</strong></p>
+  <div class="chips">
+    <span class="chip">来源 27 项</span>
+    <span class="chip">论文 19 · 实盘与实验 3 · 媒体 3 · 本项目台账 2</span>
+    <span class="chip">主会话一手核对 14 项</span>
+    <span class="chip">调研子代理核对 12 项</span>
+    <span class="chip warn">仅检索摘要 1 项</span>
+  </div>
+</header>
+
+<section class="block" id="verdict">
+  <h2><span class="num">摘要</span>核心结论</h2>
+  <div class="cards">
+    <article class="card ok">
+      <div class="stamp">可以下</div>
+      <h3>目前没有被证明能</h3>
+      <p>截至 2026-12-26，没有任何一项<strong>经独立复现</strong>的实验，证明 LLM 投研 / 交易智能体能靠预测股价赚到显著超过「随便买」的收益。自称正面的结果，都倒在同样的三道关上：偷看了未来、只测了几只牛股且没算成本、没人复现出来。[[2]][[12]][[14]][[16]]</p>
+    </article>
+    <article class="card no">
+      <div class="stamp">不能下</div>
+      <h3>「证明它们无法做到」</h3>
+      <p>所有实验的样本量，都比「证明没有」所需的少一个数量级以上；并且存在少数严格实时条件下仍报正收益的反例（未经独立复现）。[[10]][[21]]</p>
+    </article>
+    <article class="card match">
+      <div class="stamp">交叉验证</div>
+      <h3>与本项目结论一致</h3>
+      <p>本项目 12-19 终裁的口径是「目前不提供可以下，无法提供不能下」。[[26]] 八项对照无一冲突。外部证据把结论从「这一套 agent」扩展到「这一类系统」。</p>
+    </article>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="v">0</div><div class="l">经独立复现的正面证据</div></div>
+    <div class="kpi"><div class="v">9<span class="of">/10</span></div><div class="l">A 股沪深 300 上，选股 alpha 为负的模型数 [[20]]</div></div>
+    <div class="kpi"><div class="v">91</div><div class="l">防前视回测的运行次数，无一显著 [[2]]</div></div>
+    <div class="kpi"><div class="v">48.2<span class="of">%</span></div><div class="l">本项目 218 条方向判断的看对率 [[26]]</div></div>
+  </div>
+</section>
+
+<section class="block" id="s1">
+  <h2><span class="num">01</span>研究问题怎么拆</h2>
+  <p>「当前的 agent 无法通过预测实盘股票走势得到显著收益」这句话，其实混着三个强度不同的命题。现有实验对它们的支持度并不一样。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>命题</th><th>意思</th><th>现有实验能否支持</th></tr></thead>
+    <tbody>
+      <tr><td><b>A. 没有可信的正面证据</b></td><td>到目前为止，没人令人信服地证明它能</td><td class="yes">能</td></tr>
+      <tr><td><b>B. 真实优势约等于零</b></td><td>它的本事就是零</td><td>只能划边界：能排除「很大」的优势，排除不了「很小」的优势</td></tr>
+      <tr><td><b>C. 不可能有优势</b></td><td>无论怎么做都做不到</td><td>不能：证不了「没有」，且有未复现的反例</td></tr>
+    </tbody>
+  </table></div>
+  <p>另外，「显著」有两层意思：<strong>统计上显著</strong>（这点差距不像是运气造成的）和<strong>经济上有意义</strong>（扣掉成本后仍然大到值得做）。一项实验可以两层都满足，也可以一层都不满足。下文会分别说明。</p>
+</section>
+
+<section class="block" id="s2">
+  <h2><span class="num">02</span>方法与术语</h2>
+  <h3>怎么调研的</h3>
+  <p>调研问题来自项目主人：「基于现有的实验，能否得出当前的 agent 无法通过预测实盘股票走势得到显著收益的结论？和本项目得出的结论交叉验证。」做法是四路并行检索，再由主会话对承重条目逐一读原文核对。</p>
+  <div class="steps">
+    <div class="step"><b>A · 学术框架与复现</b>调研子代理，19 次检索与抓取。覆盖 TradingAgents、FinMem、FinAgent 等框架的自称业绩与独立复现。</div>
+    <div class="step"><b>C · 前视偏差与方法论</b>调研子代理，22 次检索与抓取。覆盖记忆泄漏检验、多重检验、决策稳定性、综述。</div>
+    <div class="step"><b>D · A 股实验</b>调研子代理，16 次检索与抓取。覆盖 A 股 LLM 智能体实盘 / 模拟盘、持牌产品披露。</div>
+    <div class="step"><b>B · 真金实盘与实时实验</b>主会话亲自抓一手页面，并下载 17 篇论文 PDF 读原文补核。</div>
+  </div>
+  <h3>证据分四档</h3>
+  <p>档位越高，结论越不容易被「偷看答案」或「只是运气」解释。</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>档位</th><th>含义</th><th>为什么重要</th></tr></thead>
+    <tbody>
+      <tr><td><span class="badge b-T1">T1 真金实盘</span></td><td>用真实资金交易，结果事后可见</td><td>没有回测里的偷看和成本美化，但通常样本很少</td></tr>
+      <tr><td><span class="badge b-T2">T2 实时前瞻</span></td><td>纸面交易，但决策时间晚于模型训练截止日</td><td>模型不可能见过后面的行情</td></tr>
+      <tr><td><span class="badge b-T3">T3 回测有防泄漏</span></td><td>历史回测，但有防前视设计</td><td>可以跑更长区间，依赖防泄漏做得是否彻底</td></tr>
+      <tr><td><span class="badge b-T4">T4 回测无防护</span></td><td>小股票篮子、不计成本、未防前视</td><td>正面结果基本不可信</td></tr>
+      <tr><td><span class="badge b-M">方法 / 复现 / 综述</span></td><td>不产出新收益数字</td><td>提供偏差检验、复现结果或领域总结</td></tr>
+    </tbody>
+  </table></div>
+  <p>每条证据还标注了核实状态：<span class="v-main">主会话已核</span>（主会话直接抓一手页面对过数字）、<span class="v-sub">子代理核对</span>（调研子代理读原文，主会话未逐条二次复核）、<span class="v-search">仅检索摘要</span>（原页 403 或超时，未计入结论）。</p>
+  <h3>术语速查</h3>
+  <div class="terms">
+    <dl class="term"><dt>超额收益（alpha）</dt><dd>扣掉「大盘涨跌」和「随大流的风格」之后，靠选股本事多赚的那部分。</dd></dl>
+    <dl class="term"><dt>大盘收益（beta）与风格暴露</dt><dd>大盘涨它也涨的那部分，以及「碰巧押中了当时流行的风格」（比如小盘、高波动）带来的收益。这两样不需要选股本事。</dd></dl>
+    <dl class="term"><dt>买入持有</dt><dd>期初买进后不动。常用来当「什么都不做」的对照。</dd></dl>
+    <dl class="term"><dt>前视偏差（偷看未来）</dt><dd>模型训练时已经读过那段行情之后的新闻和结局，回测时等于背答案。</dd></dl>
+    <dl class="term"><dt>训练截止日</dt><dd>模型训练数据的最后一天。之后的行情它没见过。</dd></dl>
+    <dl class="term"><dt>置信区间</dt><dd>真实值大概率落在的范围。范围跨过 0，就说明分不清正负。</dd></dl>
+    <dl class="term"><dt>统计功效</dt><dd>「如果真有优势，能被查出来」的把握。样本越少，功效越低，越容易得出「没查出来」。</dd></dl>
+    <dl class="term"><dt>随机种子</dt><dd>模型每次运行的随机起点。同一段输入换个种子，结论可能不同。</dd></dl>
+  </div>
+</section>
+
+<section class="block" id="s3">
+  <h2><span class="num">03</span>证据全景</h2>
+  <p>下图是全部来源的分类。中间是研究问题，向左是「实时与真金」「反例」，向右是「回测与方法论」「A 股」「本项目」。每个圆点的颜色代表该证据指向哪边。</p>
+  <div class="figure">
+    <div class="legend">
+      <span><i style="background:#c2410c"></i>支持有超额</span>
+      <span><i style="background:#0f766e"></i>无可检测超额</span>
+      <span><i style="background:#a16207"></i>混合</span>
+      <span><i style="background:#6d28d9"></i>方法类</span>
+      <span><i style="background:#2452e0"></i>本项目台账</span>
+    </div>
+    <div id="mindmap"></div>
+    <div class="cap">同一来源只出现一次。AI-Trader 与虎嗅报道虽含 A 股结论，按档位归在「实时前瞻」。</div>
+  </div>
+  <h3>证据矩阵</h3>
+  <p>共 27 项，可按档位、指向、主题筛选。点编号可跳到参考来源。</p>
+  <div class="filters" id="fTier"></div>
+  <div class="filters" id="fDir"></div>
+  <div class="filters" id="fTag"></div>
+  <div class="table-wrap"><table class="matrix">
+    <thead><tr><th>编号</th><th>来源</th><th>档位</th><th>指向</th><th>一句话读数</th><th>核实</th></tr></thead>
+    <tbody id="matrix"></tbody>
+  </table></div>
+  <div class="muted" id="matrixCount"></div>
+</section>
+
+<section class="block" id="s4">
+  <h2><span class="num">04</span>真金实盘</h2>
+  <p>真金实盘的证据很少，而且没有一项在 A 股。共同点是：时间短（2 周到 2.5 年）、样本少（6 个模型或 1 只基金），要么方差极大，要么回归指数。</p>
+  <h3>Alpha Arena：两周，2 盈 4 亏</h3>
+  <p>每个模型 1 万美元真金，在 Hyperliquid 上自动交易加密永续合约，2025-10-18 至 11-03。6 个模型只有 2 个赚钱，4 个美国旗舰模型亏了 42%~59%。两周之内最好和最差相差 81 个百分点，说明单期结果主要反映运气和杠杆，而不是能力。[[3]]</p>
+  <div class="figure"><div id="cArena"></div><div class="cap"><b>图 1 · Alpha Arena 第一季终榜。</b>数据为 tradeRank 对 nof1.ai 官方页的存档读数（2026-08-06 冻结）。随后的美股赛季（特斯拉、英伟达、微软、亚马逊、谷歌、Palantir 和纳指，2025-11-19 至 12-03）只核到冠军 Grok 4.20 合计 +12.11%，其余数字官方口径对不上。</div></div>
+  <h3>Minotaur Capital：从「跑赢市场」回归指数</h3>
+  <p>这家澳洲 AI 对冲基金常被当作「AI 选股跑赢市场」的例子。官网自报的费后业绩是：成立至今（2024-05 起）+47.6%，全球股指 +43.4%，折成年化只多 1.3 个百分点；近 12 个月 +5.7% 对 +8.0%，反而落后；近 6 个月 −2.8% 对 +4.5%。数据为自报，无独立核验。[[4]]</p>
+  <div class="figure"><div id="cMinotaur"></div><div class="cap"><b>图 2 · Minotaur Global Opportunities Fund（Class A，费后）对比 MSCI 全球指数。</b>截至 2026-11-30，单位澳元。来源为基金官网，自报。</div></div>
+  <div class="cards">
+    <article class="card"><h3>德国《商报》人机大战</h3><p>自研 AI 智能体和一家人类财富管理公司各管 25 万欧元<strong>模拟</strong>资金（2026-11-11 起，为期一年，不许杠杆、做空和日内交易）。首月人类 +2.14%、AI +0.54%。AI 对英伟达的处置前后矛盾：日志主张不该追跌卖出，次日却因触及自设止损线全部卖出，随后该股单日大涨 31%。[[5]]</p></article>
+    <article class="card"><h3>Finder「ChatGPT 基金」</h3><p>常被引作正面证据：2023-03-03 起纸面跟踪，至 2026-03-27 涨 57.8%，对比英国 10 大热门基金均值 36.49%。但它只是让 ChatGPT <strong>一次性</strong>挑了 38 只知名大盘股（微软、英伟达、Visa 等）等权买入后不再操作，本质是「大盘成长股买入持有」的押注，不是持续预测。[[6]]</p></article>
+  </div>
+</section>
+
+<section class="block" id="s5">
+  <h2><span class="num">05</span>实时前瞻</h2>
+  <p>这一档的决策时间都晚于模型训练截止日，模型不可能背答案。</p>
+  <h3>StockBench：13 个智能体，差距只有一两个百分点</h3>
+  <p>窗口选在 2025-03-03 至 06-30（82 个交易日），标的只有道指权重最高的 20 只，未计交易成本。13 个智能体里 8 个名义上略高于等权买入持有（+0.4%），但领先只有 0.7~2.1 个百分点，没有显著性检验。论文摘要的措辞是「多数模型难以跑赢简单的买入持有基准」。[[1]]</p>
+  <div class="figure"><div id="cStock"></div><div class="cap"><b>图 3 · StockBench 各智能体 82 个交易日累计收益。</b>虚线为等权买入持有基准 +0.4%。原文说明未建模交易成本、滑点和流动性限制。</div></div>
+  <h3>Beta, Not Alpha：四项发现</h3>
+  <p>目前最严格的防前视回测：新闻按发布那一分钟才回放，覆盖美股上涨、熊市、崩盘三种行情，6 个模型来自 4 家厂商，共 91 次运行。[[2]]</p>
+  <div class="finds">
+    <div class="find"><div class="fv">0 / 91</div><div class="fl">运行次数中，超额收益在统计上显著的日子为零</div></div>
+    <div class="find"><div class="fv">78%</div><div class="fl">收益中，由大盘涨跌和风格暴露解释的部分（中位数）</div></div>
+    <div class="find"><div class="fv">5.2 <span class="muted" style="font-size:14px">pp</span></div><div class="fl">同一个模型只换随机种子，两次结果的平均差距</div></div>
+    <div class="find"><div class="fv">≈ 随机</div><div class="fl">不比「同日随机挑同板块股票」更好；去掉新闻输入，收益不变</div></div>
+  </div>
+  <div class="callout warn"><p><b>注意：</b>这是单作者预印本，页面未显示机构，未经同行评审。它的结论与其它证据同向，但引用时应保留这个限定。</p></div>
+  <h3>其它实时评测</h3>
+  <div class="cards">
+    <article class="card"><h3>AI-Trader（港大）</h3><p>美股 + A 股 + 加密三个市场，实时、无污染，评测 6 个模型。摘要的措辞是「多数智能体收益差、风控弱」，并指出在高流动性市场更容易有超额，在政策驱动的环境里更难。[[7]]</p></article>
+    <article class="card"><h3>LiveTradeBench（UIUC）</h3><p>21 个模型，50 天实时，美股 + 预测市场。美股累计收益 +1.78%~+6.25%，但论文没有给买入持有对照，只做模型间互比，无法判断是否跑赢大盘。[[8]]</p></article>
+    <article class="card"><h3>AMA / When Agents Trade</h3><p>2 个月实时，特斯拉、BioMarin 两只美股加两种加密，可做空。论文自称「常跑赢买入持有」，但特斯拉买入持有 +46.88%，高于全部 16 个组合（最高 +40.83%）；「跑赢」集中在基准为负或近零的标的上。[[9]]</p></article>
+    <article class="card"><h3>SortinoStreet</h3><p>只在模型发布之后的市场区间评估，明确把「同一模型多次运行是否一致」列为核心维度。结论是部分智能体能盈利，但持续盈利仍然困难。[[23]]</p></article>
+  </div>
+</section>
+
+<section class="block" id="s6">
+  <h2><span class="num">06</span>回测与方法论</h2>
+  <p>把正面结果逐个拿出来看，它们倒在同样的三道关上。</p>
+  <div class="gate"><div class="gn">一</div><div><h4>偷看了未来</h4><p>模型训练时已经读过那段行情之后的新闻和结局，回测等于背答案。Gao 等设计了一个「记忆倾向」检验：在训练截止日之前的数据上，LLM 的「预测力」随记忆量同步放大；过了截止日，这种放大消失。[[13]] FinCAD 测得样本内收益最大需要下修 67.1%。[[14]] Glasserman 和 Lin 进一步发现，样本内把公司名匿名化反而更准，说明「对公司的固有印象」会干扰判断，且大公司最严重。[[15]] Shi 和 Hollifield 用美联储文本做对照，结论直白：「GPT 前视偏差太重，传统模型仍然胜出」。[[17]]</p></div></div>
+  <div class="gate"><div class="gn">二</div><div><h4>只测几只牛股，没算成本</h4><p>TradingAgents 只测了苹果、谷歌、亚马逊 3 只股票、3 个月、不计成本，自称夏普 5.6~8.2。[[11]] StockBench 同样未计成本。[[1]] 反过来，Lopez-Lira 和 Tang 的新闻策略明确写的是「税前日均 34 个基点」，并说只有做市商这类成本极低的参与者才用得上。[[21]]</p></div></div>
+  <div class="gate"><div class="gn">三</div><div><h4>多试几次总有一个好看，而且没人复现</h4><p>Gençay 指出，大量生成候选策略、只报告最好的那个，是文献通病；一个故意泄漏的「先知」（夏普 35）能顺利通过业内常用的两种多重检验修正，而把泄漏和尝试次数都做结构性修正后，LLM 发现的策略全部被拒。[[16]] 卢森堡大学复现 TradingAgents 时发现，换随机种子或温度，收益就大幅漂移（该条仅核到检索摘要）。[[12]]《The Alpha Illusion》审计了一批知名框架后认为，现有公开证据无法把「稳健的预测能力」和「时间污染」区分开。[[18]] 综述《The New Quant》把时间泄漏列为首要落地难题。[[19]]</p></div></div>
+  <p>另一项再检验里，GPT-4 的名义超额很亮眼（24 个月 +27.2%），但经过常见的风险模型调整后，alpha 没有一项显著；作者自己承认，提示词层面的限制消不掉残余的前视偏差。[[22]]</p>
+</section>
+
+<section class="block" id="s7">
+  <h2><span class="num">07</span>A 股</h2>
+  <p>A 股的证据比美股薄，但有一篇方法和本项目的市场、交易规则几乎对得上的研究。</p>
+  <h3>KTD-FIN：名义上跑赢指数，拆开看赚的不是选股的钱</h3>
+  <p>清华和阶跃星辰的团队在沪深 300 成分股上做了一个基准：只做多、T+1、买 5bps 卖 15bps 的成本、次日开盘成交，10 个前沿模型交易 2024-01-01 至 2026-04-10 共 548 个交易日。为防模型背答案，股票代码和日期对模型匿名化（10 个模型从前 5 次猜测里猜中真实代码的最高只有 10.2%）。[[20]]</p>
+  <div class="figure"><div id="cKtd"></div><div class="cap"><b>图 4 · KTD-FIN 长窗口总收益（表 5）。</b>蓝条为 10 个 LLM 智能体（代码与日期匿名、开放研究模式，账户收益按种子取中位数）；灰绿条为 18 个 Qlib 机器学习基线中的 8 个代表；虚线为沪深 300 买入持有 +36.92%。</div></div>
+  <p>名义上很好看：10 个模型里 5 个的总收益超过沪深 300 买入持有，最高的 Qwen3.6-Plus +85.29%。但把收益拆成三块之后是另一回事。</p>
+  <div class="figure">
+    <div class="legend"><span><i style="background:#c5c9d2"></i>市场（大盘涨跌）</span><span><i style="background:#9db7f2"></i>风格暴露</span><span><i style="background:#e58a4b"></i>选股 alpha 为负</span><span><i style="background:#0f766e"></i>选股 alpha 为正</span></div>
+    <div id="cAttr"></div><div class="cap"><b>图 5 · KTD-FIN 九因子归因（表 6）。</b>三段首尾相接，向左的橙色段表示选股 alpha 为负、在往回吃收益。10 个模型里 9 个的选股 alpha 为负，只有 Claude Opus 4.7 是 +0.2%。</div>
+  </div>
+  <p>换句话说，它们赚的是行情和风格的钱，不是选股的钱。同一张表里，传统机器学习基线在风险调整后普遍更好：SFM 总收益 +80.58%、夏普 2.02、最大回撤只有 −7.41%；而 LLM 智能体里夏普最高 1.15，回撤在 −16%~−50%。在完全晚于知识截止日的 43 个交易日窗口里（仅测 Step-3.5-flash），账户收益跑赢沪深 300，但选股 alpha 在 5 次运行里全部为负。</p>
+  <div class="callout warn"><p><b>边界：</b>KTD-FIN 的智能体只拿到价格数据，不含新闻、财报、研报，评的是「只看盘面的 LLM 交易员」；「选股 alpha」的口径也取决于它选的 9 个价格类因子。它说明的是「光靠价格数据，LLM 赚不到选股的钱」，不能直接推到用基本面和新闻做研究的投研型智能体。</p></div>
+  <h3>其它 A 股证据</h3>
+  <ul>
+    <li><b>实时评测的转述：</b>虎嗅对两个高校团队（AI-Trader 与 LiveTradeBench）的报道转述了他们的观察：美股 1 周到 2 个月可以领先，3 个月难以持续；「A 股市场 AI 基本无明显收益」。[[24]] 这与 AI-Trader 论文里「政策驱动的环境更难有超额」的措辞一致。[[7]]</li>
+    <li><b>持牌产品：</b>同花顺问财、华泰股市助手、Wind AI 个人版，以及截至 2026-07 已备案 50 多个算法的 32 家券商 AI Agent，公开信息里只有功能和用户量，没有任何一例可审计的组合实盘业绩；监管和权威媒体的一致口径是「辅助工具」。[[25]]</li>
+  </ul>
+  <div class="callout"><p><b>空白：</b>A 股 LLM 智能体真金实盘的公开证据为零。本项目的实时记账在这个方向上是稀缺的。</p></div>
+</section>
+
+<section class="block" id="s8">
+  <h2><span class="num">08</span>反例</h2>
+  <p>有两项研究在严格实时的条件下仍报出正收益。它们是「不能下『无法』」的原因，需要认真对待。</p>
+  <div class="cards">
+    <article class="card"><div class="stamp" style="background:var(--pos-bg);color:var(--pos)">正 · 未复现</div><h3>MarketSenseAI：多智能体月度选股</h3><p>四个专家智能体（新闻、基本面、价格动态、宏观）加一个综合智能体，每月第一个周五出信号。标普 500 队列 467 只、19 个月（2024-09 至 2026-03），全部晚于底层模型的训练截止日。<strong>强买入等权组合 +2.18%/月，被动等权 +1.15%/月</strong>；和「同日、同股票池、同持仓数」的 1 万个随机组合相比排第 99.7 百分位（p=0.003）。[[10]]</p>
+      <p style="margin-top:10px"><b>折扣：</b>开发者自评（作者所在的 Alpha Tensor Technologies 就是系统开发方）；只有 19 个月、单一行情；标普 100 队列 35 个月不显著（p=0.17）；复利口径是毛收益；原文自己声明「不主张 LLM 系统普遍跑赢市场」。</p></article>
+    <article class="card"><div class="stamp" style="background:var(--pos-bg);color:var(--pos)">正 · 事件驱动</div><h3>Lopez-Lira &amp; Tang：读新闻、做事件反应</h3><p>用训练截止日之后的新闻标题（4,123 只美股，2021-10 至 2024-05）让 GPT-4 判断好坏，按隔夜新闻做多空、每日再平衡，<strong>税前日均 34 个基点</strong>，小盘股和负面新闻之后更明显。[[21]]</p>
+      <p style="margin-top:10px"><b>折扣：</b>作者明说只有做市商这类成本极低的参与者可行；而且收益随 LLM 被广泛采用而下降。这是「信息反应快」的优势，不是「判断趋势」的优势。</p></article>
+  </div>
+  <p>两条反例的共同点是「读新闻、做事件反应」或「宽基月度选股」，而不是让智能体对一小池股票做 20 天方向判断。这和本项目的用法不是一回事。</p>
+</section>
+
+<section class="block" id="s9">
+  <h2><span class="num">09</span>与本项目交叉验证</h2>
+  <p>被对照的是本项目 12-19 的终裁：9 月 1 日以来满 20 个交易日的 362 条决策，用同期全市场等权（「随便抓一只股票」）当对照。[[26]]</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th style="min-width:250px">本项目发现</th><th style="min-width:280px">外部对应证据</th><th>是否一致</th></tr></thead>
+    <tbody>
+      <tr><td>方向判断对公平基准约等于抛硬币：看对 48.2%，按股票聚类 52.3%（区间 43~61%）</td><td>StockBench 差距仅 1~2 个百分点；Beta, Not Alpha 91 次运行无一显著 [[1]][[2]]</td><td class="yes">一致</td></tr>
+      <tr><td>对沪深 300「65% 看对」是基准假象</td><td>Beta, Not Alpha：大盘 + 风格解释 78%；KTD-FIN：9/10 模型选股 alpha 为负 [[2]][[20]]</td><td class="yes">一致，外部给出了机理</td></tr>
+      <tr><td>同月池内被标「观望」的股票比标「看跌」的跌得更狠，标签不含信息</td><td>Beta, Not Alpha：不优于随机、去掉新闻收益不变 [[2]]</td><td class="yes">一致</td></tr>
+      <tr><td>回避判断两种加权方式符号相反，判为噪声</td><td>换随机种子结果平均差 5.2 个百分点；TradingAgents 复现漂移 [[2]][[12]]</td><td class="yes">一致</td></tr>
+      <tr><td>分月 −7.2% / −6.4% / +0.6%，无稳定信号</td><td>Minotaur 从早期领先回落到与指数持平；Alpha Arena 两周内差 81 个百分点 [[4]][[3]]</td><td class="yes">一致，短窗口读数不代表能力</td></tr>
+      <tr><td>买入建议只有 15 条 / 9 只股票，判不了</td><td>StockBench 20 只股票 82 天；AMA 2 只股票 2 个月 [[1]][[9]]</td><td class="yes">一致，全行业样本都不够</td></tr>
+      <tr><td>L2 量化排序样本内很强，但明确标注不是样本外</td><td>前视偏差文献：训练截止日之前的回测系统性虚高 [[13]][[14]]</td><td class="yes">一致，外部认为这是领域通病</td></tr>
+      <tr><td>量化层有弱信号、语言层无预测力（L2 样本内 RankIC 约 0.09）</td><td>KTD-FIN：机器学习基线风险调整后优于全部 LLM 智能体 [[20]]</td><td class="yes">同向，两边都不是样本外定论</td></tr>
+    </tbody>
+  </table></div>
+  <div class="figure"><div id="cForest"></div><div class="cap"><b>图 6 · 本项目各方向的平均超额（按 99 只股票聚类）与 95% 区间。</b>四条区间全部跨过 0。虚线是本项目给出的「可排除边界」：能排除 20 个交易日 ≥ +1% 的优势，排除不了 0.3% 级的小优势。</div></div>
+</section>
+
+<section class="block" id="s10">
+  <h2><span class="num">10</span>样本的算术：为什么只能下「没被证明有」</h2>
+  <p>要证明「没有」，得先规定「多大算有」，再看手里的样本够不够分清。下面这个小计算器可以拖动看。默认值对应一个「真能每次平均多赚 1%」的智能体。</p>
+  <div class="calc">
+    <div class="row"><label for="mu">真实优势（每 20 个交易日多赚）</label><input type="range" id="mu" min="0.1" max="3" step="0.1" value="1"><div class="out" id="muOut"></div></div>
+    <div class="row"><label for="sg">个股相对大盘的典型偏离</label><input type="range" id="sg" min="5" max="20" step="0.5" value="10"><div class="out" id="sgOut"></div></div>
+    <div class="res">
+      <div class="box"><div class="v" id="oHit"></div><div class="l">对应的看对率（没有优势时是 50%）</div></div>
+      <div class="box"><div class="v" id="oN1"></div><div class="l">把「这个看对率」和「50%」在统计上分清，需要的独立判断次数</div></div>
+      <div class="box"><div class="v" id="oN2"></div><div class="l">改用「平均超额」来检验，需要的独立判断次数</div></div>
+    </div>
+    <div class="need">
+      <div class="lab"><span>需要的独立判断</span><span id="needN"></span></div>
+      <div class="bar"><i id="needBar"></i></div>
+      <div class="lab"><span>本项目实际：218 次方向判断，但只落在 99 只股票、约 11 周里</span><span>99 只股票</span></div>
+      <div class="bar have"><i id="haveBar"></i></div>
+    </div>
+  </div>
+  <p style="margin-top:14px">按默认值：真实优势 +1% 时看对率约 54%，分清它需要约 1,200 次独立判断；按平均超额算也要约 800 次。本项目有 218 次判断，但 20 天的窗口大量重叠，不重叠的时间段只有约 3 段。外部实验同理（StockBench 20 只股票 82 天，AMA 2 只股票 2 个月）。所以所有实验能做的都只是「没查出来」加「排除掉很大的优势」。</p>
+</section>
+
+<section class="block" id="s11">
+  <h2><span class="num">11</span>对本项目的含义</h2>
+  <ul>
+    <li><b>本项目的评估设计站得住。</b>实时前瞻、同窗全市场等权对照、池内对照，正是外部文献事后才补上的三件事。所以本项目的「没查出来」比多数正面回测更可信。</li>
+    <li><b>外部文献点出两件还没做的事。</b>一是同一输入多次运行的决策不稳定没有进生产读数；二是换过多轮提示词、模型、政策段，没有正式的多重检验记账。[[2]][[16]][[23]]</li>
+    <li><b>「量化层有弱信号、语言层无预测力」的格局不是本项目独有。</b>KTD-FIN 在 A 股上看到同样的分工：传统量价模型的机器学习基线在风险调整后优于 LLM 智能体。本项目 L2 因子排序样本内 RankIC 约 0.09 且十分位单调，但同样不是样本外定论。[[20]][[26]][[27]]</li>
+    <li><b>如果以后要找优势，方向在事件驱动。</b>两条反例都指向「读新闻、做事件反应」，而不是多日综合研判。这只是观察，未立项。[[10]][[21]]</li>
+  </ul>
+</section>
+
+<section class="block" id="s12">
+  <h2><span class="num">12</span>局限与未核实</h2>
+  <h3>这份调研本身的局限</h3>
+  <ul>
+    <li>多数是 2026 年的预印本，未经同行评审；「Beta, Not Alpha」是单作者。</li>
+    <li>Minotaur、MarketSenseAI、Finder 是自报或自评。</li>
+    <li>每项实验的时间窗都短（2 周到 2.5 年），股票池小，多为单一行情。</li>
+    <li>A 股证据尤其薄；KTD-FIN 评的是只看价格的智能体。</li>
+    <li>调研子代理核对的 12 项，主会话只对其中承重的条目做了二次复核。</li>
+  </ul>
+  <h3>没核实到的线索（未计入结论）</h3>
+  <ul id="unverified"></ul>
+</section>
+
+<section class="block" id="refs">
+  <h2><span class="num">※</span>参考来源</h2>
+  <p class="muted">按证据档位排列。每条标注档位、指向与核实状态；点标题打开原文。</p>
+  <ol id="refList"></ol>
+</section>
+
+<section class="block" id="appendix">
+  <h2><span class="num">附录</span>调研过程与资料索引</h2>
+  <h3>调研过程</h3>
+  <ul>
+    <li>检索：三个调研子代理共 57 次检索与抓取；主会话另做约 25 次一手页面抓取与 11 页论文原文阅读。</li>
+    <li>受阻：多个子代理并发时搜索接口被限流，改抓 arXiv 摘要页与全文页；卢森堡大学复现研究的页面返回 403；一篇据称用 2.5 万条实时提示词评测 LLM 投资建议的 SSRN 论文未抓到。</li>
+    <li>更正：子代理转述的三处在二次核对时被更正（LiveTradeBench 论文并无买入持有对照；Alpha Arena 的赛中读数换成终榜；商报实验启动日为 2026-11-11）。</li>
+    <li>性质：只读调研，未改代码，未写生产库。</li>
+  </ul>
+  <h3>资料索引</h3>
+  <p class="muted">以下文件与本报告同目录。报告本身是单文件，离线可读；资料索引需保持目录结构。仓库中的位置：<code>docs/evals/2026-12-26-llm-agent-alpha-cross-validation/</code>。</p>
+  <ul class="files">
+    <li><a href="README.md">README.md</a> — 目录说明、证据档位与核实状态定义</li>
+    <li><a href="01-notes/主会话-核实记录.md">01-notes/主会话-核实记录.md</a> — 主会话逐条核实记录（含原文引句、PDF 补充核实、二次更正表）</li>
+    <li><a href="01-notes/子代理A-学术框架与独立复现.md">01-notes/子代理A-学术框架与独立复现.md</a></li>
+    <li><a href="01-notes/子代理C-前视偏差与方法论.md">01-notes/子代理C-前视偏差与方法论.md</a></li>
+    <li><a href="01-notes/子代理D-A股实验.md">01-notes/子代理D-A股实验.md</a></li>
+    <li><a href="02-evidence/外部证据台账.md">02-evidence/外部证据台账.md</a> — 分档证据表（R1–R27）与未核实线索</li>
+    <li><a href="02-evidence/本项目结论摘录.md">02-evidence/本项目结论摘录.md</a> — 本项目被对照的结论与当日生产库只读快照</li>
+    <li><a href="03-conclusion/交叉验证结论.md">03-conclusion/交叉验证结论.md</a> — 结论文字版</li>
+    <li><a href="data/sources.json">data/sources.json</a> — 来源清单与图表数据（机器可读）</li>
+    <li><a href="papers/INDEX.md">papers/INDEX.md</a> — 17 篇 arXiv 论文的编号对照与原文链接（PDF 仅本地副本保存，不入库）</li>
+  </ul>
+</section>
+
+<footer>
+  <p>本报告是对公开实验与论文的只读梳理，不构成投资建议。外部数字均标注了出处与核实状态；引用时请保留档位与「自评 / 未复现」等限定。</p>
+  <p>调研日期 2026-12-26 · 来源 27 项 · 入库位置 <code>docs/evals/2026-12-26-llm-agent-alpha-cross-validation/</code>；论文 PDF 原文不入库，按参考来源链接查阅</p>
+</footer>
+
+</div>
+</main>
+<button class="top-btn" id="topBtn" aria-label="回到顶部">↑</button>
+<noscript><p style="padding:20px">报告的目录、图表与证据矩阵需要启用 JavaScript；文字内容不依赖脚本。</p></noscript>
+
+<script>
+const DATA = {
+  "meta": {
+    "title": "LLM 投研智能体，能靠预测股价赚钱吗？",
+    "subtitle": "外部实验证据 × 本项目结论的交叉验证",
+    "date": "2026-12-26",
+    "question": "基于现有实验，能否得出「当前的 agent 无法通过预测实盘股票走势得到显著收益」的结论？",
+    "counts": {
+      "total": 27,
+      "papers": 19,
+      "real_money_or_experiment": 3,
+      "media": 3,
+      "project_ledger": 2,
+      "verified_by_main": 14,
+      "verified_by_subagent": 12,
+      "unverified": 1
+    }
+  },
+  "tiers": {
+    "T1": "真金实盘：用真实资金交易，结果事后可见",
+    "T2": "实时前瞻：纸面交易，但决策时间晚于模型训练截止日，不存在「背答案」",
+    "T3": "回测有防泄漏：历史回测，但有防前视设计",
+    "T4": "回测无防护：历史回测，小股票篮子 / 不计成本 / 未防前视",
+    "M": "方法 / 复现 / 综述 / 立场：不产出新收益数字，提供偏差检验、复现结果或领域总结",
+    "R": "报道：媒体披露，无业绩数据",
+    "P": "本项目台账：被对照方"
+  },
+  "dirs": {
+    "none": "无可检测超额",
+    "pos": "支持有超额",
+    "mixed": "混合",
+    "na": "无法判断",
+    "method": "方法类",
+    "ledger": "本项目台账"
+  },
+  "refs": [
+    {"id": 1, "short": "StockBench", "title": "StockBench: Can LLM Agents Trade Stocks Profitably In Real-world Markets?", "by": "Yanxu Chen, Zijun Yao 等 · 清华大学", "date": "2025-10-02（v2 2026-03-02）", "url": "https://arxiv.org/abs/2510.02209", "tier": "T2", "dir": "none", "verified": "main", "kind": "论文", "tag": "", "key": "13 个智能体 82 个交易日收益 −2.8%~+2.5%，等权买入持有 +0.4%；未计成本"},
+    {"id": 2, "short": "Beta, Not Alpha", "title": "LLM Trading Agents Earn Beta, Not Alpha: A Look-Ahead-Free Benchmark", "by": "Jackson Wang（单作者，预印本）", "date": "2026-11-14", "url": "https://arxiv.org/abs/2611.19530", "tier": "T3", "dir": "none", "verified": "main", "kind": "论文", "tag": "", "key": "91 次运行无一显著 alpha；市场+风格解释收益中位数 78%；换随机种子平均差 5.2 个百分点"},
+    {"id": 3, "short": "Alpha Arena", "title": "Alpha Arena 排行榜（Nof1 真金交易竞赛，tradeRank 存档读数）", "by": "Nof1 · tradeRank 存档", "date": "2025-10-18 ~ 2025-12-03", "url": "https://www.traderank.ai/alpha-arena-leaderboard", "tier": "T1", "dir": "mixed", "verified": "main", "kind": "实盘与实验", "tag": "", "key": "第一季 6 个模型 2 盈 4 亏，四个美国旗舰模型 −42%~−59%；美股赛季仅核到冠军 +12.11%"},
+    {"id": 4, "short": "Minotaur Capital", "title": "Minotaur Global Opportunities Fund 业绩（自报，费后）", "by": "Minotaur Capital", "date": "截至 2026-11-30", "url": "https://www.minotaurcapital.com/fund/performance", "tier": "T1", "dir": "none", "verified": "main", "kind": "实盘与实验", "tag": "", "key": "成立至今年化超额 +1.3%；近 12 个月 +5.7% vs 基准 +8.0%；近 6 个月 −2.8% vs +4.5%"},
+    {"id": 5, "short": "商报人机大战", "title": "AI炒股，真能「稳赚不赔」吗（德国《商报》人机模拟盘大战报道）", "by": "新华社", "date": "2026-12-21", "url": "https://www.news.cn/20261221/578a9415375540c3a22e2ee83e7ea4e3/c.html", "tier": "T2", "dir": "none", "verified": "main", "kind": "媒体", "tag": "", "key": "各 25 万欧元模拟资金；首月人类 +2.14% vs AI +0.54%"},
+    {"id": 6, "short": "Finder ChatGPT 基金", "title": "ChatGPT stock picks vs 10 popular funds: Tracker", "by": "Finder", "date": "2023-03-03 起，更新至 2026-03-27", "url": "https://www.finder.com/uk/share-trading/share-trading-research/ai-investing", "tier": "T2", "dir": "mixed", "verified": "main", "kind": "实盘与实验", "tag": "", "key": "纸面、一次性选 38 只知名大盘股等权持有：+57.8% vs 英国 10 大热门基金均值 +36.49%；不是持续预测"},
+    {"id": 7, "short": "AI-Trader", "title": "AI-Trader: Benchmarking Autonomous Agents in Real-Time Financial Markets", "by": "Tianyu Fan 等 · 香港大学 HKUDS", "date": "2025-12-01", "url": "https://arxiv.org/abs/2512.10971", "tier": "T2", "dir": "none", "verified": "main", "kind": "论文", "tag": "A股", "key": "美股 + A 股 + 加密实时评测 6 个模型：「多数智能体收益差、风控弱」「政策驱动环境更难有超额」"},
+    {"id": 8, "short": "LiveTradeBench", "title": "LiveTradeBench: Seeking Real-World Alpha with Large Language Models", "by": "Haofei Yu, Fenghai Li, Jiaxuan You · UIUC", "date": "2025-11-05", "url": "https://arxiv.org/abs/2511.03628", "tier": "T2", "dir": "na", "verified": "main", "kind": "论文", "tag": "", "key": "21 个模型 50 天实时，美股累计收益 +1.78%~+6.25%；论文未给买入持有对照，无法判断输赢"},
+    {"id": 9, "short": "AMA / When Agents Trade", "title": "When Agents Trade: Live Multi-Market Trading Benchmark for LLM Agents", "by": "Lingfei Qian 等", "date": "2025-10-13（v2 2025-10-30）", "url": "https://arxiv.org/abs/2510.11695", "tier": "T2", "dir": "mixed", "verified": "main", "kind": "论文", "tag": "", "key": "2 个月实时、可做空：自称常跑赢买入持有，但特斯拉买入持有 +46.88% 高于全部 16 个组合（最高 +40.83%）"},
+    {"id": 10, "short": "MarketSenseAI", "title": "Signal or Noise in Multi-Agent LLM-based Stock Recommendations?", "by": "George Fatouros, Kostas Metaxas · Alpha Tensor Technologies", "date": "2026-04-19", "url": "https://arxiv.org/abs/2604.17327", "tier": "T2", "dir": "pos", "verified": "main", "kind": "论文", "tag": "反例", "key": "开发者自评；标普 500 队列 19 个月强买入 +2.18%/月 vs 被动 +1.15%/月（p=0.003）；标普 100 队列不显著；毛收益"},
+    {"id": 11, "short": "TradingAgents", "title": "TradingAgents: Multi-Agents LLM Financial Trading Framework", "by": "Yijia Xiao, Edward Sun, Di Luo, Wei Wang · Tauric Research", "date": "2024-12-28（v7 2025-06-03）", "url": "https://arxiv.org/abs/2412.20138", "tier": "T4", "dir": "pos", "verified": "sub", "kind": "论文", "tag": "自称", "key": "3 只股票 × 3 个月、未计成本，自称夏普 5.6~8.2、收益 23%~27%"},
+    {"id": 12, "short": "TradingAgents 复现", "title": "Reproducibility in the TradingAgents Framework", "by": "Koviazin 等 · 卢森堡大学 · IC-AIF 2026", "date": "2026", "url": "https://dl.acm.org/doi/10.1145/3800973.3801029", "tier": "M", "dir": "method", "verified": "search", "kind": "论文", "tag": "", "key": "换随机种子 / 温度后收益大幅漂移，原结论不可稳定复现（仅检索摘要，原页 403）"},
+    {"id": 13, "short": "Lookahead Propensity", "title": "Detecting Lookahead Bias in LLM Forecasts", "by": "Zhenyu Gao, Wenxi Jiang, Yutong Yan", "date": "2025-12-29（v2 2026-06-12）", "url": "https://arxiv.org/abs/2512.23847", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "前视偏差", "key": "预测力与模型记忆量共变，过了训练截止日就消失"},
+    {"id": 14, "short": "FinCAD", "title": "Summoning the Oracle to Slay It: Mitigating Look-Ahead Bias in Financial Backtesting with LLMs", "by": "Weixian Waylon Li, Mengyu Wang, Tiejun Ma · EMNLP 2026", "date": "2026-05-23", "url": "https://arxiv.org/abs/2605.24564", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "前视偏差", "key": "样本内收益最大需下修 67.1%"},
+    {"id": 15, "short": "Glasserman & Lin", "title": "Assessing Look-Ahead Bias in Stock Return Predictions Generated By GPT Sentiment Analysis", "by": "Paul Glasserman, Caden Lin · 哥伦比亚商学院", "date": "2023-09-29", "url": "https://arxiv.org/abs/2309.17322", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "前视偏差", "key": "样本内匿名化标题反而跑赢原始标题；「通识干扰」强于记忆泄漏，大公司受影响最强"},
+    {"id": 16, "short": "What survives honest evaluation?", "title": "What survives honest evaluation? Leakage-safe, search-aware assessment of LLM-driven trading strategy discovery", "by": "Eray Gençay", "date": "2026-08-27", "url": "https://arxiv.org/abs/2608.27734", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "多重检验", "key": "泄漏的 oracle（夏普 35）能通过 Deflated Sharpe 与 PBO；结构性修正后 LLM 发现的策略全部被拒"},
+    {"id": 17, "short": "Shi & Hollifield", "title": "Predictive Power of LLMs in Financial Markets", "by": "Jerick Shi, Burton Hollifield", "date": "2024-11-25", "url": "https://arxiv.org/abs/2411.16569", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "前视偏差", "key": "「GPT 前视偏差太重，传统模型仍然胜出」"},
+    {"id": 18, "short": "The Alpha Illusion", "title": "The Alpha Illusion: Reported Alpha from LLM Trading Agents Should Not Be Treated as Deployment Evidence", "by": "Yuxuan Ye 等", "date": "2026-05-16", "url": "https://arxiv.org/abs/2605.16895", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "立场", "key": "现有公开证据无法把「稳健预测能力」与「时间污染」区分开"},
+    {"id": 19, "short": "The New Quant（综述）", "title": "The New Quant: A Survey of Large Language Models in Financial Prediction and Trading", "by": "Weilong Fu", "date": "2025-10-07", "url": "https://arxiv.org/abs/2510.05533", "tier": "M", "dir": "method", "verified": "sub", "kind": "论文", "tag": "综述", "key": "把时间泄漏列为主要落地挑战；主张「时间安全且经济上有意义」的评估"},
+    {"id": 20, "short": "KTD-FIN", "title": "KTD-FIN: A Memory-Controlled Benchmark for LLM Trading Agents on Stock Markets", "by": "Taojie Zhu 等 · 清华大学 × StepFun × FinStep × 阿德莱德大学", "date": "2026-05-27（v3 2026-12-21）", "url": "https://arxiv.org/abs/2605.28359", "tier": "T3", "dir": "none", "verified": "main", "kind": "论文", "tag": "A股", "key": "沪深 300、含成本、548 个交易日：5/10 模型总收益超过买入持有，但 9/10 选股 alpha 为负，收益来自市场与风格暴露"},
+    {"id": 21, "short": "Lopez-Lira & Tang v6", "title": "Can ChatGPT Forecast Stock Price Movements? Return Predictability and Large Language Models", "by": "Alejandro Lopez-Lira, Yuehua Tang · University of Florida", "date": "v6 2025-10-30", "url": "https://arxiv.org/abs/2304.07619", "tier": "T2", "dir": "pos", "verified": "main", "kind": "论文", "tag": "反例", "key": "训练截止后的新闻标题：按隔夜新闻做多空、每日再平衡，税前日均 34bps；原文称只有做市商等低成本参与者可行"},
+    {"id": 22, "short": "LoGrasso 再检验", "title": "Could ChatGPT Have Earned Abnormal Returns? A Retrospective Test from the U.S. Stock Market", "by": "Marc LoGrasso · Modern Finance 3(3)", "date": "2025-09-14", "url": "https://mf-journal.com/article/view/327", "tier": "M", "dir": "mixed", "verified": "sub", "kind": "论文", "tag": "再检验", "key": "名义 24 个月超额 +27.2%，但 CAPM/FF3/FF5 调整后 alpha 均不显著；作者自认残余前视"},
+    {"id": 23, "short": "SortinoStreet", "title": "SortinoStreet: Evaluating Persistent LLM Traders Against the Tape", "by": "Quanfeng Lu 等", "date": "2026-12-22", "url": "https://arxiv.org/abs/2612.36412", "tier": "T2", "dir": "mixed", "verified": "sub", "kind": "论文", "tag": "决策稳定性", "key": "只在模型发布后的区间评估；部分智能体能盈利，但「持续盈利仍然困难」"},
+    {"id": 24, "short": "虎嗅实测报道", "title": "两个高校学者研究AI炒股3个月", "by": "虎嗅", "date": "2025", "url": "https://www.huxiu.com/article/4859320.html", "tier": "T2", "dir": "none", "verified": "sub", "kind": "媒体", "tag": "A股", "key": "转述 AI-Trader / LiveTradeBench 团队观察：美股短期可领先、3 个月难持续；「A 股市场 AI 基本无明显收益」"},
+    {"id": 25, "short": "A 股持牌产品报道", "title": "大厂AI盯上2.5亿股民（及上证报、经济日报、证券日报相关报道）", "by": "证券时报 等", "date": "2026-04-17 等", "url": "https://stcn.com/article/detail/3757802.html", "tier": "R", "dir": "method", "verified": "sub", "kind": "媒体", "tag": "A股", "key": "问财、华泰股市助手、Wind AI、32 家券商 50+ 个 AI Agent：只披露功能与用户量，无公开可审计的实盘业绩"},
+    {"id": 26, "short": "本项目：方向判断预测力终裁", "title": "方向判断预测力终裁（2026-12-19）", "by": "本项目台账 · docs/evals", "date": "2026-12-19", "url": "", "tier": "P", "dir": "ledger", "verified": "main", "kind": "本项目台账", "tag": "本项目", "key": "362 条满 20 日决策、99 只股票：方向 218 条看对 48.2%（聚类 52.3%，CI 43.3~61.4），平均超额按股票 −0.19%（CI −1.44~+1.06）"},
+    {"id": 27, "short": "本项目：策略探针读数", "title": "策略探针实验读数：慢因子 + 池内相对排序（2026-12-19）", "by": "本项目台账 · docs/evals", "date": "2026-12-19", "url": "", "tier": "P", "dir": "ledger", "verified": "main", "kind": "本项目台账", "tag": "本项目", "key": "LLM 池内相对排序 Top-2 相对池等权 +0.013%/日（t=0.08）；慢因子未达早期正信号"}
+  ],
+  "charts": {
+    "alpha_arena": [
+      {"label": "Qwen 3 Max", "value": 22.31},
+      {"label": "DeepSeek V3.1", "value": 4.89},
+      {"label": "Claude Sonnet 4.5", "value": -42.01},
+      {"label": "Gemini 2.5 Pro", "value": -45.55},
+      {"label": "Grok 4", "value": -57.92},
+      {"label": "GPT-5", "value": -58.74}
+    ],
+    "minotaur": [
+      {"label": "近 1 个月", "fund": 0.2, "bench": 3.1},
+      {"label": "近 3 个月", "fund": -1.7, "bench": 2.1},
+      {"label": "近 6 个月", "fund": -2.8, "bench": 4.5},
+      {"label": "近 12 个月", "fund": 5.7, "bench": 8.0},
+      {"label": "成立至今年化", "fund": 16.4, "bench": 15.1}
+    ],
+    "stockbench": [
+      {"label": "Qwen3-235B-Think", "value": 2.5},
+      {"label": "Qwen3-235B-Ins", "value": 2.4},
+      {"label": "GLM-4.5", "value": 2.3},
+      {"label": "Claude-4-Sonnet", "value": 2.2},
+      {"label": "Qwen3-30B-Think", "value": 2.1},
+      {"label": "Kimi-K2", "value": 1.9},
+      {"label": "OpenAI-o3", "value": 1.9},
+      {"label": "DeepSeek-V3.1", "value": 1.1},
+      {"label": "GPT-5", "value": 0.3},
+      {"label": "Qwen3-Coder", "value": 0.2},
+      {"label": "DeepSeek-V3", "value": 0.2},
+      {"label": "GPT-OSS-120B", "value": -0.9},
+      {"label": "GPT-OSS-20B", "value": -2.8}
+    ],
+    "stockbench_baseline": 0.4,
+    "ktd_returns": [
+      {"label": "qwen3.6-plus", "group": "LLM", "value": 85.29},
+      {"label": "gpt-5.5", "group": "LLM", "value": 61.26},
+      {"label": "doubao-seed-2.0", "group": "LLM", "value": 61.01},
+      {"label": "claude-opus-4.7", "group": "LLM", "value": 58.80},
+      {"label": "minimax-m2.7", "group": "LLM", "value": 56.31},
+      {"label": "step-3.5-flash", "group": "LLM", "value": 21.86},
+      {"label": "gemini-3.1-pro", "group": "LLM", "value": 8.25},
+      {"label": "glm-5.1", "group": "LLM", "value": 3.55},
+      {"label": "deepseek-v4-pro", "group": "LLM", "value": 1.39},
+      {"label": "kimi-k2.6", "group": "LLM", "value": -24.23},
+      {"label": "SFM", "group": "ML", "value": 80.58},
+      {"label": "DoubleEnsemble", "group": "ML", "value": 73.66},
+      {"label": "CatBoost", "group": "ML", "value": 72.97},
+      {"label": "LightGBM", "group": "ML", "value": 66.22},
+      {"label": "Transformer", "group": "ML", "value": 60.35},
+      {"label": "LSTM", "group": "ML", "value": 43.92},
+      {"label": "MLP", "group": "ML", "value": 34.08},
+      {"label": "Linear", "group": "ML", "value": 29.60}
+    ],
+    "ktd_benchmark": 36.92,
+    "ktd_attr": [
+      {"label": "Claude Opus 4.7", "com": 35.0, "sty": 16.6, "sel": 0.2},
+      {"label": "Qwen3.6-Plus", "com": 41.8, "sty": 29.2, "sel": -0.7},
+      {"label": "Doubao-Seed-2.0", "com": 42.5, "sty": 15.5, "sel": -4.7},
+      {"label": "MiniMax-M2.7", "com": 29.6, "sty": 26.4, "sel": -7.4},
+      {"label": "Step-3.5-Flash", "com": 29.5, "sty": 17.5, "sel": -13.7},
+      {"label": "GPT-5.5", "com": 40.0, "sty": 11.8, "sel": -14.9},
+      {"label": "Gemini-3.1-Pro", "com": 38.3, "sty": 23.6, "sel": -38.5},
+      {"label": "DeepSeek-V4-Pro", "com": 38.5, "sty": 23.1, "sel": -43.0},
+      {"label": "GLM-5.1", "com": 39.5, "sty": 27.5, "sel": -61.9},
+      {"label": "Kimi-K2.6", "com": 32.1, "sty": -22.0, "sel": -77.8}
+    ],
+    "project_forest": [
+      {"label": "看多 + 看跌（218 条 / 99 只）", "mean": -0.19, "lo": -1.44, "hi": 1.06},
+      {"label": "看跌（203 条 / 97 只）", "mean": -0.29, "lo": -1.55, "hi": 0.96},
+      {"label": "观望 / 回避（144 条 / 51 只）", "mean": -0.75, "lo": -3.06, "hi": 1.56},
+      {"label": "看多（15 条 / 9 只）", "mean": -0.25, "lo": -9.45, "hi": 8.96}
+    ]
+  },
+  "unverified": [
+    "「In Search of the Golden Prompt」实时提示词评测（SSRN）：arXiv 无收录，搜索限流未抓到。",
+    "卢森堡大学复现研究的原始表格（「训练截止后夏普缩水 51–62%」为转述）。",
+    "LiveTradeBench 的买入持有对照：论文本身没有。",
+    "Alpha Arena 第 1.5 季除冠军外的完整榜单。",
+    "盲测类线索：BlindTrade；arXiv 2611.22177；arXiv 2609.33470 LiveOption；Quant-Arena（arXiv 2610.30113）。",
+    "其它前视偏差文献：Engelberg 等（SSRN）；arXiv 2612.05165；arXiv 2612.13003；Didisheim 等。",
+    "KTD-FIN 两篇知乎拆解文（403）；财联社报道；go-stock 项目的「AI 推荐收益 vs 沪深 300」累计数据。"
+  ]
+};
+
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const REF = id => DATA.refs.find(r => r.id === +id);
+const fmtP = (v, d) => (v > 0 ? '+' : '') + v.toFixed(d == null ? 1 : d) + '%';
+const TIER = {T1:'T1 真金实盘', T2:'T2 实时前瞻', T3:'T3 回测·有防泄漏', T4:'T4 回测·无防护', M:'方法 / 复现 / 综述', R:'报道', P:'本项目台账'};
+const DIR = {none:'无可检测超额', pos:'支持有超额', mixed:'混合', na:'无法判断', method:'方法类', ledger:'本项目台账'};
+const VER = {main:['主会话已核', 'v-main'], sub:['子代理核对', 'v-sub'], search:['仅检索摘要', 'v-search']};
+const DIRC = {none:'#0f766e', pos:'#c2410c', mixed:'#a16207', na:'#8b909b', method:'#6d28d9', ledger:'#2452e0'};
+
+/* ---------- 引用标记：把正文里的 [[n]] 渲染成可点击、带悬浮提示的小标签 ---------- */
+function expandCites() {
+  const re = /\[\[([\d,\s]+)\]\]/g;
+  $$('main section, main header, main footer').forEach(root => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: n => (/\[\[\d/.test(n.nodeValue) && !n.parentNode.closest('script,style')) ? 1 : 2
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(n => {
+      const frag = document.createDocumentFragment();
+      let last = 0, m;
+      re.lastIndex = 0;
+      while ((m = re.exec(n.nodeValue))) {
+        if (m.index > last) frag.appendChild(document.createTextNode(n.nodeValue.slice(last, m.index)));
+        const sup = document.createElement('sup');
+        sup.className = 'cites';
+        m[1].split(',').map(s => s.trim()).filter(Boolean).forEach(id => {
+          const a = document.createElement('a');
+          a.className = 'cite';
+          a.href = '#ref-' + id;
+          a.textContent = id;
+          const r = REF(id);
+          a.setAttribute('data-t', r ? (r.short + ' · ' + TIER[r.tier]) : '');
+          sup.appendChild(a);
+        });
+        frag.appendChild(sup);
+        last = re.lastIndex;
+      }
+      if (last < n.nodeValue.length) frag.appendChild(document.createTextNode(n.nodeValue.slice(last)));
+      n.parentNode.replaceChild(frag, n);
+    });
+  });
+  $$('.cite').forEach(a => a.addEventListener('click', () => {
+    $$('.ref.hl').forEach(x => x.classList.remove('hl'));
+    const t = $(a.getAttribute('href'));
+    if (t) { t.classList.add('hl'); setTimeout(() => t.classList.remove('hl'), 2400); }
+  }));
+}
+
+/* ---------- 横向条形图 ---------- */
+function niceDomain(lo, hi, n) {
+  const span = (hi - lo) || 1, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), r = raw / mag;
+  const step = (r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 ? 2.5 : r <= 5 ? 5 : 10) * mag;
+  return {min: Math.floor(lo / step) * step, max: Math.ceil(hi / step) * step, step};
+}
+function hbar(rows, opt) {
+  const o = Object.assign({rowH: 34, padL: 172, padR: 66, padT: 12, padB: 28, base: null, baseLabel: '',
+    color: v => (v >= 0 ? '#2452e0' : '#c2410c'), rowColor: null, fmt: fmtP, ticks: 6}, opt || {});
+  const vals = rows.map(r => r.value).concat(o.base != null ? [o.base] : []);
+  const lo = Math.min.apply(null, [0].concat(vals)), hi = Math.max.apply(null, [0].concat(vals));
+  const dm = niceDomain(lo, hi, o.ticks), min = dm.min, max = dm.max;
+  if (o.base != null) o.padT += 22;
+  const W = 760, H = o.padT + rows.length * o.rowH + o.padB;
+  const x = v => o.padL + (v - min) / (max - min) * (W - o.padL - o.padR);
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img">';
+  for (let v = dm.min; v <= dm.max + 1e-9; v += dm.step) {
+    const xx = x(v);
+    s += '<line x1="' + xx + '" x2="' + xx + '" y1="' + o.padT + '" y2="' + (H - o.padB) + '" stroke="#eceae3"/>';
+    s += '<text x="' + xx + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="#8b909b">' + (+v.toFixed(2)) + '</text>';
+  }
+  s += '<line x1="' + x(0) + '" x2="' + x(0) + '" y1="' + (o.padT - 4) + '" y2="' + (H - o.padB) + '" stroke="#9aa0ab" stroke-width="1.2"/>';
+  rows.forEach((r, i) => {
+    const cy = o.padT + i * o.rowH + o.rowH / 2, x0 = x(0), x1 = x(r.value);
+    const fill = o.rowColor ? o.rowColor(r) : o.color(r.value);
+    s += '<text x="' + (o.padL - 12) + '" y="' + (cy + 4) + '" text-anchor="end" font-size="13" fill="#16181d">' + esc(r.label) + '</text>';
+    s += '<rect x="' + Math.min(x0, x1) + '" y="' + (cy - 9) + '" width="' + Math.max(1.5, Math.abs(x1 - x0)) + '" height="18" rx="3" fill="' + fill + '"/>';
+    s += r.value >= 0
+      ? '<text x="' + (x1 + 8) + '" y="' + (cy + 4) + '" font-size="12.5" font-weight="600" fill="#16181d">' + o.fmt(r.value) + '</text>'
+      : '<text x="' + (x1 + 8) + '" y="' + (cy + 4) + '" font-size="12" font-weight="700" fill="#fff">' + o.fmt(r.value) + '</text>';
+  });
+  if (o.base != null) {
+    const xb = x(o.base);
+    s += '<line x1="' + xb + '" x2="' + xb + '" y1="' + (o.padT - 4) + '" y2="' + (H - o.padB) + '" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="5 4"/>';
+    s += '<text x="' + xb + '" y="' + (o.padT - 9) + '" text-anchor="middle" font-size="12" font-weight="700" fill="#0f766e" paint-order="stroke" stroke="#fff" stroke-width="4">' + esc(o.baseLabel) + '</text>';
+  }
+  return s + '</svg>';
+}
+
+/* ---------- 双序列条形图（Minotaur） ---------- */
+function grouped(rows) {
+  const W = 760, rowH = 44, padL = 120, padR = 60, padT = 34, padB = 28;
+  const vals = [];
+  rows.forEach(r => vals.push(r.fund, r.bench));
+  const lo = Math.min.apply(null, [0].concat(vals)), hi = Math.max.apply(null, [0].concat(vals));
+  const dm = niceDomain(lo, hi, 5), min = dm.min, max = dm.max;
+  const H = padT + rows.length * rowH + padB;
+  const x = v => padL + (v - min) / (max - min) * (W - padL - padR);
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img">';
+  for (let v = dm.min; v <= dm.max + 1e-9; v += dm.step) {
+    const xx = x(v);
+    s += '<line x1="' + xx + '" x2="' + xx + '" y1="' + padT + '" y2="' + (H - padB) + '" stroke="#eceae3"/>';
+    s += '<text x="' + xx + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="#8b909b">' + v.toFixed(0) + '</text>';
+  }
+  s += '<rect x="' + padL + '" y="10" width="10" height="10" rx="3" fill="#2452e0"/><text x="' + (padL + 16) + '" y="20" font-size="12" fill="#4a4f59">基金（费后）</text>';
+  s += '<rect x="' + (padL + 110) + '" y="10" width="10" height="10" rx="3" fill="#8d94a3"/><text x="' + (padL + 126) + '" y="20" font-size="12" fill="#4a4f59">MSCI 全球指数</text>';
+  s += '<line x1="' + x(0) + '" x2="' + x(0) + '" y1="' + (padT - 6) + '" y2="' + (H - padB) + '" stroke="#9aa0ab" stroke-width="1.2"/>';
+  rows.forEach((r, i) => {
+    const top = padT + i * rowH;
+    s += '<text x="' + (padL - 12) + '" y="' + (top + 25) + '" text-anchor="end" font-size="13" fill="#16181d">' + esc(r.label) + '</text>';
+    [['fund', '#2452e0', 4], ['bench', '#8d94a3', 22]].forEach(p => {
+      const v = r[p[0]], x0 = x(0), x1 = x(v), y = top + p[2];
+      s += '<rect x="' + Math.min(x0, x1) + '" y="' + y + '" width="' + Math.max(1.5, Math.abs(x1 - x0)) + '" height="13" rx="3" fill="' + p[1] + '"/>';
+      s += v >= 0
+        ? '<text x="' + (x1 + 7) + '" y="' + (y + 11) + '" font-size="12" font-weight="600" fill="#16181d">' + fmtP(v) + '</text>'
+        : '<text x="' + (x1 + 7) + '" y="' + (y + 11) + '" font-size="11.5" font-weight="700" fill="#fff">' + fmtP(v) + '</text>';
+    });
+  });
+  return s + '</svg>';
+}
+
+/* ---------- 归因瀑布（KTD-FIN 表 6） ---------- */
+function attr(rows) {
+  const W = 760, rowH = 34, padL = 168, padR = 98, padT = 28, padB = 28;
+  const dm = niceDomain(-78, 72, 8), min = dm.min, max = dm.max, H = padT + rows.length * rowH + padB;
+  const x = v => padL + (v - min) / (max - min) * (W - padL - padR);
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img">';
+  s += '<text x="' + (W - padR + 12) + '" y="13" font-size="11" fill="#8b909b">三段合计</text>';
+  for (let v = dm.min; v <= dm.max + 1e-9; v += dm.step) {
+    const xx = x(v);
+    s += '<line x1="' + xx + '" x2="' + xx + '" y1="' + padT + '" y2="' + (H - padB) + '" stroke="#eceae3"/>';
+    s += '<text x="' + xx + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="#8b909b">' + v + '</text>';
+  }
+  s += '<line x1="' + x(0) + '" x2="' + x(0) + '" y1="' + (padT - 4) + '" y2="' + (H - padB) + '" stroke="#9aa0ab" stroke-width="1.2"/>';
+  const seg = (a, b, y, fill) => '<rect x="' + Math.min(x(a), x(b)) + '" y="' + y + '" width="' + Math.max(1.5, Math.abs(x(b) - x(a))) + '" height="18" rx="3" fill="' + fill + '"/>';
+  rows.forEach((r, i) => {
+    const cy = padT + i * rowH + rowH / 2, y = cy - 9;
+    let cur = 0;
+    s += '<text x="' + (padL - 12) + '" y="' + (cy - 1) + '" text-anchor="end" font-size="13" fill="#16181d">' + esc(r.label) + '</text>';
+    s += seg(cur, cur + r.com, y, '#c5c9d2'); cur += r.com;
+    s += seg(cur, cur + r.sty, y, '#9db7f2'); cur += r.sty;
+    s += seg(cur, cur + r.sel, y, r.sel >= 0 ? '#0f766e' : '#e58a4b'); cur += r.sel;
+    s += '<text x="' + (W - padR + 12) + '" y="' + (cy + 4) + '" font-size="12.5" font-weight="700" fill="' + (cur >= 0 ? '#16181d' : '#c2410c') + '">' + fmtP(cur) + '</text>';
+    s += '<text x="' + (padL - 12) + '" y="' + (cy + 15) + '" text-anchor="end" font-size="10.5" fill="#8b909b">选股 ' + fmtP(r.sel) + '</text>';
+  });
+  return s + '</svg>';
+}
+
+/* ---------- 森林图（本项目） ---------- */
+function forest(rows) {
+  const W = 760, rowH = 50, padL = 292, padR = 30, padT = 26, padB = 30, min = -10, max = 10;
+  const H = padT + rows.length * rowH + padB;
+  const x = v => padL + (v - min) / (max - min) * (W - padL - padR);
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img">';
+  [-10, -5, 0, 5, 10].forEach(v => {
+    const xx = x(v);
+    s += '<line x1="' + xx + '" x2="' + xx + '" y1="' + padT + '" y2="' + (H - padB) + '" stroke="#eceae3"/>';
+    s += '<text x="' + xx + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="#8b909b">' + (v > 0 ? '+' : '') + v + '%</text>';
+  });
+  s += '<line x1="' + x(0) + '" x2="' + x(0) + '" y1="' + (padT - 8) + '" y2="' + (H - padB) + '" stroke="#9aa0ab" stroke-width="1.2"/>';
+  s += '<line x1="' + x(1) + '" x2="' + x(1) + '" y1="' + (padT - 8) + '" y2="' + (H - padB) + '" stroke="#c2410c" stroke-width="1.4" stroke-dasharray="5 4"/>';
+  s += '<text x="' + (x(1) + 5) + '" y="12" font-size="11.5" font-weight="700" fill="#c2410c">可排除边界 ≈ +1%</text>';
+  rows.forEach((r, i) => {
+    const cy = padT + i * rowH + rowH / 2;
+    s += '<text x="' + (padL - 12) + '" y="' + (cy - 2) + '" text-anchor="end" font-size="12.5" fill="#16181d">' + esc(r.label) + '</text>';
+    s += '<text x="' + (padL - 12) + '" y="' + (cy + 15) + '" text-anchor="end" font-size="11" fill="#4a4f59">均值 ' + fmtP(r.mean, 2) + ' · 95% 区间 ' + fmtP(r.lo) + ' ~ ' + fmtP(r.hi) + '</text>';
+    s += '<line x1="' + x(r.lo) + '" x2="' + x(r.hi) + '" y1="' + cy + '" y2="' + cy + '" stroke="#2452e0" stroke-width="2.5" stroke-linecap="round" opacity=".55"/>';
+    [['lo', -1], ['hi', 1]].forEach(e => { s += '<line x1="' + x(r[e[0]]) + '" x2="' + x(r[e[0]]) + '" y1="' + (cy - 7) + '" y2="' + (cy + 7) + '" stroke="#2452e0" stroke-width="2"/>'; });
+    s += '<circle cx="' + x(r.mean) + '" cy="' + cy + '" r="6" fill="#2452e0" stroke="#fff" stroke-width="2"/>';
+  });
+  return s + '</svg>';
+}
+
+/* ---------- 思维导图 ---------- */
+function mindmap() {
+  const G = [
+    {side: 'L', title: '真金实盘', tier: 'T1', ids: [3, 4, 5, 6]},
+    {side: 'L', title: '实时前瞻', tier: 'T2', ids: [1, 7, 8, 9, 23, 24]},
+    {side: 'L', title: '反例', tier: 'T2', ids: [10, 21]},
+    {side: 'R', title: 'A 股', tier: 'T3', ids: [20, 25]},
+    {side: 'R', title: '回测与方法论', tier: 'T3', ids: [2, 11, 12, 13, 14, 15, 16, 17, 18, 19, 22]},
+    {side: 'R', title: '本项目台账', tier: 'P', ids: [26, 27]}
+  ];
+  const rowH = 25, headH = 32, gap = 14, padT = 16, W = 900;
+  const TC = {T1: '#9a3412', T2: '#1d4ed8', T3: '#0f766e', T4: '#5b6270', M: '#6d28d9', R: '#5b6270', P: '#2452e0'};
+  ['L', 'R'].forEach(side => {
+    let y = padT;
+    G.filter(g => g.side === side).forEach(g => {
+      g.y = y + headH / 2; y += headH;
+      g.leaves = g.ids.map(id => { const l = {r: REF(id), y: y + rowH / 2}; y += rowH; return l; });
+      y += gap;
+    });
+    G.filter(g => g.side === side)[0]._end = y;
+  });
+  const H = Math.max(G[0]._end, G[3]._end) + padT, cy = H / 2, cx = 450;
+  const gx = side => side === 'L' ? 300 : 600, lx = side => side === 'L' ? 226 : 674, tx = side => side === 'L' ? 214 : 686;
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img">';
+  G.forEach(g => {
+    const X = gx(g.side), d = g.side === 'L' ? -1 : 1;
+    s += '<path d="M' + (cx + d * 96) + ',' + cy + ' C' + (cx + d * 170) + ',' + cy + ' ' + (X - d * 50) + ',' + g.y + ' ' + (X - d * 6) + ',' + g.y + '" fill="none" stroke="#d6d3ca" stroke-width="1.6"/>';
+    g.leaves.forEach(l => {
+      s += '<path d="M' + (X + d * 6) + ',' + g.y + ' C' + (X + d * 40) + ',' + g.y + ' ' + (lx(g.side) - d * 30) + ',' + l.y + ' ' + (lx(g.side) - d * 7) + ',' + l.y + '" fill="none" stroke="#e3e0d8" stroke-width="1.2"/>';
+      s += '<circle cx="' + lx(g.side) + '" cy="' + l.y + '" r="5" fill="' + (DIRC[l.r.dir] || '#8b909b') + '"/>';
+      s += '<text x="' + tx(g.side) + '" y="' + (l.y + 4.5) + '" text-anchor="' + (g.side === 'L' ? 'end' : 'start') + '" font-size="12.5" fill="#4a4f59">' + esc(l.r.short) + '</text>';
+    });
+    const bw = 20 + g.title.length * 14.5;
+    s += '<rect x="' + (X - bw / 2) + '" y="' + (g.y - 14) + '" width="' + bw + '" height="28" rx="14" fill="#fff" stroke="' + TC[g.tier] + '" stroke-width="1.5"/>';
+    s += '<text x="' + X + '" y="' + (g.y + 5) + '" text-anchor="middle" font-size="13.5" font-weight="700" fill="' + TC[g.tier] + '">' + g.title + '</text>';
+    const cntX = g.side === 'L' ? X - bw / 2 - 8 : X + bw / 2 + 8;
+    s += '<text x="' + cntX + '" y="' + (g.y + 5) + '" text-anchor="' + (g.side === 'L' ? 'end' : 'start') + '" font-size="11" fill="#8b909b">' + g.ids.length + ' 项</text>';
+  });
+  s += '<rect x="' + (cx - 92) + '" y="' + (cy - 34) + '" width="184" height="68" rx="18" fill="#16181d"/>';
+  s += '<text x="' + cx + '" y="' + (cy - 4) + '" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">LLM 智能体能靠</text>';
+  s += '<text x="' + cx + '" y="' + (cy + 17) + '" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">预测股价获利吗？</text>';
+  return s + '</svg>';
+}
+
+/* ---------- 证据矩阵 ---------- */
+const state = {tier: 'all', dir: 'all', tag: 'all'};
+const TAGS = ['', 'A股', '反例', '前视偏差', '多重检验', '本项目'];
+function chipRow(el, key, items, labels) {
+  el.insertAdjacentHTML('beforeend', '<span class="lab">' + labels.__ + '</span>');
+  items.forEach(v => {
+    const b = document.createElement('button');
+    b.className = 'fchip'; b.type = 'button'; b.textContent = labels[v] || v; b.dataset.v = v;
+    b.addEventListener('click', () => {
+      state[key] = v;
+      $$('.fchip', el).forEach(x => x.classList.toggle('on', x.dataset.v === v));
+      renderMatrix();
+    });
+    if (v === 'all') b.classList.add('on');
+    el.appendChild(b);
+  });
+}
+function renderMatrix() {
+  const rows = DATA.refs.filter(r =>
+    (state.tier === 'all' || (state.tier === 'MX' ? (r.tier === 'M' || r.tier === 'R') : r.tier === state.tier)) &&
+    (state.dir === 'all' || r.dir === state.dir) &&
+    (state.tag === 'all' || r.tag === state.tag));
+  $('#matrix').innerHTML = rows.map(r => {
+    const v = VER[r.verified];
+    return '<tr><td class="num">R' + r.id + '</td>' +
+      '<td class="src"><b>' + esc(r.short) + '</b><span class="muted">' + esc(r.kind) + '</span></td>' +
+      '<td><a class="badge b-' + r.tier + '" href="#ref-' + r.id + '">' + esc(TIER[r.tier]) + '</a></td>' +
+      '<td><span class="badge d-' + r.dir + '">' + esc(DIR[r.dir]) + '</span>' + (r.tag ? '<span class="tag">' + esc(r.tag) + '</span>' : '') + '</td>' +
+      '<td class="key">' + esc(r.key) + '</td>' +
+      '<td><span class="' + v[1] + '">' + v[0] + '</span></td></tr>';
+  }).join('') || '<tr><td colspan="6" class="muted">没有符合条件的证据。</td></tr>';
+  $('#matrixCount').textContent = '显示 ' + rows.length + ' / ' + DATA.refs.length + ' 项';
+}
+
+/* ---------- 参考来源 ---------- */
+function renderRefs() {
+  $('#refList').innerHTML = DATA.refs.map(r => {
+    const v = VER[r.verified];
+    const title = r.url ? '<a href="' + esc(r.url) + '" target="_blank" rel="noopener">' + esc(r.title) + '</a>' : esc(r.title);
+    return '<li class="ref" id="ref-' + r.id + '"><div class="n">[' + r.id + ']</div><div>' +
+      '<div class="t">' + title + '</div>' +
+      '<div class="m">' + esc(r.by) + ' · ' + esc(r.date) + '</div>' +
+      '<div class="m"><a class="badge b-' + r.tier + '" href="#ref-' + r.id + '">' + esc(TIER[r.tier]) + '</a> <span class="badge d-' + r.dir + '">' + esc(DIR[r.dir]) + '</span> <span class="' + v[1] + '">' + v[0] + '</span></div>' +
+      '<div class="k">' + esc(r.key) + '</div></div></li>';
+  }).join('');
+  $('#unverified').innerHTML = DATA.unverified.map(u => '<li>' + esc(u) + '</li>').join('');
+}
+
+/* ---------- 样本量计算器 ---------- */
+function erf(x) { const s = x < 0 ? -1 : 1; x = Math.abs(x); const t = 1 / (1 + 0.3275911 * x); const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return s * y; }
+const phi = x => 0.5 * (1 + erf(x / Math.SQRT2));
+const fmtN = n => n >= 10000 ? Math.round(n / 1000) + ',000' : Math.round(n).toLocaleString('en-US');
+function calc() {
+  const mu = +$('#mu').value, sg = +$('#sg').value;
+  const p = phi(mu / sg), z = 1.959964, zb = 0.841621;
+  const n1 = Math.pow(z * 0.5 + zb * Math.sqrt(p * (1 - p)), 2) / Math.pow(p - 0.5, 2);
+  const n2 = Math.pow((z + zb) * sg / mu, 2);
+  $('#muOut').textContent = '+' + mu.toFixed(1) + '%';
+  $('#sgOut').textContent = '± ' + sg.toFixed(1) + '%';
+  $('#oHit').textContent = (p * 100).toFixed(1) + '%';
+  $('#oN1').textContent = '≈ ' + fmtN(n1);
+  $('#oN2').textContent = '≈ ' + fmtN(n2);
+  const scale = Math.max(n1, n2, 218);
+  $('#needN').textContent = '≈ ' + fmtN(Math.max(n1, n2)) + ' 次';
+  $('#needBar').style.width = (Math.max(n1, n2) / scale * 100) + '%';
+  $('#haveBar').style.width = (218 / scale * 100) + '%';
+}
+
+/* ---------- 目录高亮、进度条、移动端菜单、回到顶部 ---------- */
+function chrome() {
+  const links = $$('#toc a'), secs = links.map(a => $(a.getAttribute('href'))).filter(Boolean);
+  const setActive = id => links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + id));
+  const spy = () => {
+    const t = window.scrollY || 0, line = t + window.innerHeight * 0.22;
+    let cur = secs[0];
+    secs.forEach(s => { if (s.getBoundingClientRect().top + t <= line) cur = s; });
+    setActive(cur.id);
+  };
+  const onScroll = () => {
+    const h = document.documentElement, t = h.scrollTop || document.body.scrollTop;
+    const max = h.scrollHeight - h.clientHeight;
+    $('#progress').style.width = (max > 0 ? t / max * 100 : 0) + '%';
+    $('#topBtn').classList.toggle('show', t > 700);
+    if (!spy.tick) { spy.tick = true; requestAnimationFrame(() => { spy.tick = false; spy(); }); }
+  };
+  window.addEventListener('scroll', onScroll, {passive: true}); onScroll(); spy();
+  $('#topBtn').addEventListener('click', () => window.scrollTo({top: 0, behavior: 'smooth'}));
+  const sb = $('#sidebar'), ov = $('#overlay');
+  const close = () => { sb.classList.remove('open'); ov.classList.remove('show'); };
+  $('#menuBtn').addEventListener('click', () => { sb.classList.toggle('open'); ov.classList.toggle('show'); });
+  ov.addEventListener('click', close);
+  links.forEach(a => a.addEventListener('click', close));
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+}
+
+/* ---------- 启动 ---------- */
+(function init() {
+  if (!DATA) return;
+  renderRefs(); renderMatrix();
+  chipRow($('#fTier'), 'tier', ['all', 'T1', 'T2', 'T3', 'T4', 'MX', 'P'], {__: '档位', all: '全部', T1: 'T1 真金实盘', T2: 'T2 实时前瞻', T3: 'T3 回测有防泄漏', T4: 'T4 回测无防护', MX: '方法与报道', P: '本项目台账'});
+  chipRow($('#fDir'), 'dir', ['all', 'none', 'pos', 'mixed', 'na'], {__: '指向', all: '全部', none: '无可检测超额', pos: '支持有超额', mixed: '混合', na: '无法判断'});
+  chipRow($('#fTag'), 'tag', ['all', 'A股', '反例', '前视偏差', '多重检验', '本项目'], {__: '主题', all: '全部'});
+  const C = DATA.charts;
+  $('#cArena').innerHTML = hbar(C.alpha_arena);
+  $('#cMinotaur').innerHTML = grouped(C.minotaur);
+  $('#cStock').innerHTML = hbar(C.stockbench, {base: C.stockbench_baseline, baseLabel: '等权买入持有 +0.4%', rowH: 30});
+  $('#cKtd').innerHTML = hbar(C.ktd_returns, {base: C.ktd_benchmark, baseLabel: '沪深 300 买入持有 +36.92%', rowH: 27, padL: 152, ticks: 6, rowColor: r => r.group === 'LLM' ? '#2452e0' : '#7f9a94'});
+  $('#cAttr').innerHTML = attr(C.ktd_attr);
+  $('#cForest').innerHTML = forest(C.project_forest);
+  $('#mindmap').innerHTML = mindmap();
+  expandCites();
+  ['#mu', '#sg'].forEach(s => $(s).addEventListener('input', calc)); calc();
+  chrome();
+})();
+</script>
+</body>
+</html>
